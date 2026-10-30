@@ -15,6 +15,7 @@ Dialog {
     property int containerWidth: 520
     property int containerHeight: 320
     property real textScale: 1
+    property string fontFamily: ""
     // Closing without a choice, as with Escape, decides nothing destructive:
     // auto-save stays paused over a changed file, and a removed one's text
     // is kept as unsaved, so closing the window still asks about it.
@@ -63,7 +64,7 @@ Dialog {
         Label {
             text: root.deleted ? qsTr("File removed") : qsTr("File changed")
             color: root.strongTextColor
-            font.family: "IBM Plex Mono"
+            font.family: root.fontFamily
             font.pixelSize: Math.round(16 * root.textScale)
             font.bold: true
         }
@@ -77,7 +78,7 @@ Dialog {
                    : qsTr("This file changed outside Omawrite."))
             color: root.textColor
             wrapMode: Text.Wrap
-            font.family: "IBM Plex Mono"
+            font.family: root.fontFamily
             font.pixelSize: Math.round(13 * root.textScale)
         }
     }
@@ -100,6 +101,7 @@ Dialog {
                 text: qsTr("Keep Mine")
                 darkMode: root.darkMode
                 textScale: root.textScale
+                fontFamily: root.fontFamily
                 labelColor: root.deleted ? root.activeButtonLabelColor : root.textColor
                 primary: root.deleted
                 activeColor: root.activeButtonColor
@@ -126,6 +128,7 @@ Dialog {
                 primary: true
                 darkMode: root.darkMode
                 textScale: root.textScale
+                fontFamily: root.fontFamily
                 activeColor: root.activeButtonColor
                 activeLabelColor: root.activeButtonLabelColor
                 KeyNavigation.left: keepButton

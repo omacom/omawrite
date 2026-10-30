@@ -14,6 +14,7 @@ Dialog {
     property int containerWidth: 420
     property int containerHeight: 320
     property real textScale: 1
+    property string fontFamily: ""
 
     signal saveRequested()
     signal discardRequested()
@@ -70,7 +71,7 @@ Dialog {
         Label {
             text: qsTr("Unsaved changes")
             color: root.strongTextColor
-            font.family: "IBM Plex Mono"
+            font.family: root.fontFamily
             font.pixelSize: Math.round(16 * root.textScale)
             font.bold: true
         }
@@ -80,7 +81,7 @@ Dialog {
             text: qsTr("Save changes to %1 first?").arg(root.fileName)
             color: root.textColor
             wrapMode: Text.Wrap
-            font.family: "IBM Plex Mono"
+            font.family: root.fontFamily
             font.pixelSize: Math.round(13 * root.textScale)
         }
     }
@@ -102,6 +103,7 @@ Dialog {
                 mnemonicLabel: qsTr("&Cancel")
                 darkMode: root.darkMode
                 textScale: root.textScale
+                fontFamily: root.fontFamily
                 labelColor: root.textColor
                 KeyNavigation.left: saveButton
                 KeyNavigation.right: discardButton
@@ -115,6 +117,7 @@ Dialog {
                 mnemonicLabel: qsTr("&Discard")
                 darkMode: root.darkMode
                 textScale: root.textScale
+                fontFamily: root.fontFamily
                 labelColor: root.textColor
                 KeyNavigation.left: cancelButton
                 KeyNavigation.right: saveButton
@@ -132,6 +135,7 @@ Dialog {
                 primary: true
                 darkMode: root.darkMode
                 textScale: root.textScale
+                fontFamily: root.fontFamily
                 activeColor: root.activeButtonColor
                 activeLabelColor: root.activeButtonLabelColor
                 KeyNavigation.left: discardButton

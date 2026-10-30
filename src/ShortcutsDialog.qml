@@ -13,6 +13,7 @@ Dialog {
     property color activeButtonColor: "#428bca"
     property color activeButtonLabelColor: "#ffffff"
     property real textScale: 1
+    property string fontFamily: ""
     property int containerWidth: 1280
     property int containerHeight: 820
     readonly property var shortcuts: [
@@ -80,7 +81,7 @@ Dialog {
             Layout.bottomMargin: 8
             text: root.title
             color: root.strongTextColor
-            font.family: "IBM Plex Mono"
+            font.family: root.fontFamily
             font.pixelSize: Math.round(15 * root.textScale)
             font.bold: true
             wrapMode: Text.Wrap
@@ -119,7 +120,7 @@ Dialog {
                         Layout.minimumWidth: 0
                         text: modelData.key
                         color: root.strongTextColor
-                        font.family: "IBM Plex Mono"
+                        font.family: root.fontFamily
                         font.pixelSize: Math.round(12 * root.textScale)
                         font.bold: true
                         wrapMode: Text.Wrap
@@ -129,7 +130,7 @@ Dialog {
                         Layout.minimumWidth: 0
                         text: modelData.desc
                         color: root.textColor
-                        font.family: "IBM Plex Mono"
+                        font.family: root.fontFamily
                         font.pixelSize: Math.round(12 * root.textScale)
                         wrapMode: Text.Wrap
                     }
