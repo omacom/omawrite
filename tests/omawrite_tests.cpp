@@ -437,11 +437,29 @@ private slots:
 
     void suggestsSafeNames() {
         QCOMPARE(Backend::suggestedFileName(QStringLiteral("My first draft\nBody")),
-                 QStringLiteral("My first draft.md"));
-        QCOMPARE(Backend::suggestedFileName(QStringLiteral("A/B")), QStringLiteral("A-B.md"));
+                 QStringLiteral("my-first-draft.md"));
+        QCOMPARE(Backend::suggestedFileName(QStringLiteral("## Meeting notes")),
+                 QStringLiteral("meeting-notes.md"));
+        QCOMPARE(Backend::suggestedFileName(QStringLiteral("A/B")), QStringLiteral("a-b.md"));
+        QCOMPARE(Backend::suggestedFileName(QStringLiteral("Q3: plans, risks & *ideas*!")),
+                 QStringLiteral("q3-plans-risks-ideas.md"));
+        QCOMPARE(Backend::suggestedFileName(QStringLiteral("Adrian\u2019s notes")),
+                 QStringLiteral("adrians-notes.md"));
+        QCOMPARE(Backend::suggestedFileName(QStringLiteral("Reunión de diseño")),
+                 QStringLiteral("reunion-de-diseno.md"));
+        QCOMPARE(Backend::suggestedFileName(QStringLiteral("Größe ﬁnden")),
+                 QStringLiteral("große-finden.md"));
+        QCOMPARE(Backend::suggestedFileName(QStringLiteral("Мой план")),
+                 QStringLiteral("мой-план.md"));
+        QCOMPARE(Backend::suggestedFileName(QStringLiteral("会議メモ")),
+                 QStringLiteral("会議メモ.md"));
+        QCOMPARE(Backend::suggestedFileName(QStringLiteral("हिंदी नोट्स")),
+                 QStringLiteral("हिंदी-नोट्स.md"));
         QCOMPARE(Backend::suggestedFileName(QString()), QStringLiteral("Untitled.md"));
+        QCOMPARE(Backend::suggestedFileName(QStringLiteral("## ---")),
+                 QStringLiteral("Untitled.md"));
         QCOMPARE(Backend::suggestedFileName(QStringLiteral("Already.md")),
-                 QStringLiteral("Already.md"));
+                 QStringLiteral("already.md"));
     }
 
     void answersHelpBeforeOpeningAWindow() {
