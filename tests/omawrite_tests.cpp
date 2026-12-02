@@ -550,6 +550,71 @@ private slots:
         QCOMPARE(editor->property("text").toString(), QStringLiteral("hello world"));
     }
 
+    void usesEditorForegroundForQuoteProse_data() {
+        QTest::addColumn<QByteArray>("palette");
+        QTest::addColumn<QColor>("background");
+        QTest::addColumn<QColor>("foreground");
+        QTest::addColumn<QColor>("marker");
+
+        QTest::newRow("kanagawa") << QByteArray("mode = \"dark\"\n"
+                                               "background = \"#1f1f28\"\n"
+                                               "foreground = \"#dcd7ba\"\n")
+                                 << QColor("#1f1f28") << QColor("#dcd7ba") << QColor("#4f525a");
+        QTest::newRow("rose-pine") << QByteArray("mode = \"light\"\n"
+                                                "background = \"#faf4ed\"\n"
+                                                "foreground = \"#575279\"\n")
+                                  << QColor("#faf4ed") << QColor("#575279") << QColor("#aeb1b5");
+    }
+
+    void usesEditorForegroundForQuoteProse() {
+        QFETCH(QByteArray, palette);
+        QFETCH(QColor, background);
+        QFETCH(QColor, foreground);
+        QFETCH(QColor, marker);
+        ScopedTheme theme(palette);
+        QVERIFY(theme.ok);
+
+        Backend backend;
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty(QStringLiteral("backend"), &backend);
+        QQmlComponent component(&engine, QUrl::fromLocalFile(QFINDTESTDATA("../src/Main.qml")));
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        QScopedPointer<QObject> object(component.create());
+        auto *window = qobject_cast<QQuickWindow *>(object.data());
+        QVERIFY(window);
+        window->show();
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        QObject *editor = window->findChild<QObject *>(QStringLiteral("sourceEditor"));
+        QVERIFY(editor);
+        QCOMPARE(window->color(), background);
+        QCOMPARE(editor->property("color").value<QColor>(), foreground);
+
+        auto *quickDocument = qobject_cast<QQuickTextDocument *>(
+            editor->property("textDocument").value<QObject *>());
+        QVERIFY(quickDocument);
+        const QString text = QStringLiteral("1. Question\n    > A **bold** answer.");
+        QVERIFY(editor->setProperty("text", text));
+        const QTextBlock block = quickDocument->textDocument()->lastBlock();
+        const auto formatAt = [&block](int index) {
+            for (const auto &range : block.layout()->formats()) {
+                if (index >= range.start && index < range.start + range.length)
+                    return range.format;
+            }
+            return QTextCharFormat();
+        };
+        const QString quote = block.text();
+        const auto prefix = formatAt(quote.indexOf(QLatin1Char('>')));
+        const auto prose = formatAt(quote.indexOf(QLatin1Char('A')));
+        const auto bold = formatAt(quote.indexOf(QStringLiteral("bold")));
+        QCOMPARE(prefix.foreground().color(), marker);
+        QVERIFY(!prefix.fontItalic());
+        QCOMPARE(prose.foreground().color(), foreground);
+        QVERIFY(prose.fontItalic());
+        QCOMPARE(bold.foreground().color(), foreground);
+        QVERIFY(bold.fontItalic());
+        QCOMPARE(bold.fontWeight(), QFont::Bold);
+    }
+
     void keepsLineHeightAcrossUndoAndPaste() {
         const QString mainQmlPath = QFINDTESTDATA("../src/Main.qml");
         QVERIFY(!mainQmlPath.isEmpty());
