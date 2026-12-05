@@ -2878,6 +2878,65 @@ private slots:
         QCOMPARE(saved.value(QStringLiteral("maximized")).toBool(), false);
     }
 
+    void restoresWindowGeometryBeforeShowing() {
+        const QString mainQmlPath = QFINDTESTDATA("../src/Main.qml");
+        QVERIFY(!mainQmlPath.isEmpty());
+
+        QSettings settings;
+        const auto cleanup = qScopeGuard([&settings] {
+            settings.remove(QStringLiteral("window/x"));
+            settings.remove(QStringLiteral("window/y"));
+            settings.remove(QStringLiteral("window/width"));
+            settings.remove(QStringLiteral("window/height"));
+            settings.remove(QStringLiteral("window/maximized"));
+        });
+
+        Backend backend;
+        // Simulate INI-loaded string values across processes (QSettings stores
+        // booleans/ints as strings in .conf files, and JS treats "false" as truthy).
+        settings.setValue(QStringLiteral("window/x"), QStringLiteral("50"));
+        settings.setValue(QStringLiteral("window/y"), QStringLiteral("60"));
+        settings.setValue(QStringLiteral("window/width"), QStringLiteral("740"));
+        settings.setValue(QStringLiteral("window/height"), QStringLiteral("600"));
+        settings.setValue(QStringLiteral("window/maximized"), QStringLiteral("false"));
+
+        const QVariantMap geometry = backend.windowGeometry();
+        QCOMPARE(geometry.value(QStringLiteral("x")).typeId(), QMetaType::Int);
+        QCOMPARE(geometry.value(QStringLiteral("x")).toInt(), 50);
+        QCOMPARE(geometry.value(QStringLiteral("y")).typeId(), QMetaType::Int);
+        QCOMPARE(geometry.value(QStringLiteral("y")).toInt(), 60);
+        QCOMPARE(geometry.value(QStringLiteral("maximized")).typeId(), QMetaType::Bool);
+        QCOMPARE(geometry.value(QStringLiteral("maximized")).toBool(), false);
+
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty(QStringLiteral("backend"), &backend);
+        QQmlComponent component(&engine, QUrl::fromLocalFile(mainQmlPath));
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+
+        QScopedPointer<QObject> object(component.beginCreate(engine.rootContext()));
+        auto *window = qobject_cast<QQuickWindow *>(object.data());
+        QVERIFY(window);
+        QVERIFY(!window->isVisible());
+
+        QSize firstShowSize;
+        QWindow::Visibility firstShowVisibility = QWindow::Hidden;
+        int shownCount = 0;
+        QObject::connect(window, &QWindow::visibleChanged, window, [&](bool visible) {
+            if (visible && shownCount++ == 0) {
+                firstShowSize = window->size();
+                firstShowVisibility = window->visibility();
+            }
+        });
+
+        component.completeCreate();
+
+        QVERIFY(window->isVisible());
+        QCOMPARE(shownCount, 1);
+        QCOMPARE(firstShowSize, QSize(740, 600));
+        QVERIFY(firstShowVisibility != QWindow::Maximized);
+        QVERIFY(window->visibility() != QWindow::Maximized);
+    }
+
     void nestsListItemsOnTab() {
         const QString mainQmlPath = QFINDTESTDATA("../src/Main.qml");
         QVERIFY(!mainQmlPath.isEmpty());
