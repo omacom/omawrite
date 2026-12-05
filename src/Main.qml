@@ -30,12 +30,20 @@ ApplicationWindow {
     readonly property real textScale: backend.textScale
     readonly property int editorFontPixelSize: scaledSize(20)
     readonly property int footerHeight: scaledSize(32)
-    // Never wider than the Flickable's viewport, whatever the floor asks for:
-    // a tiling compositor can resize the window below its minimum width.
-    readonly property int editorWidth: Math.min(
-        Math.round(writerFontMetrics.averageCharacterWidth * 65),
-        Math.max(360, width - Math.round(writerFontMetrics.averageCharacterWidth * 20)),
-        Math.max(0, width - 48))
+    // A column count, then ten characters of margin on each side, then the
+    // viewport. Zero columns keeps those margins. A tiling compositor can
+    // resize the window below its minimum width.
+    readonly property int editorWidth: {
+        var viewport = Math.max(0, width - 48);
+        var withMargins = Math.min(
+            Math.max(360, width - Math.round(writerFontMetrics.averageCharacterWidth * 20)),
+            viewport);
+        if (backend.editorColumns === 0)
+            return withMargins;
+        return Math.min(
+            Math.round(writerFontMetrics.averageCharacterWidth * backend.editorColumns),
+            withMargins);
+    }
     property bool closeConfirmed: false
     property bool searchOpen: false
     property bool searchUpdating: false
@@ -90,6 +98,7 @@ ApplicationWindow {
 
     FontMetrics {
         id: writerFontMetrics
+        objectName: "writerFontMetrics"
         font.family: backend.editorFont
         font.pixelSize: win.editorFontPixelSize
     }
@@ -695,8 +704,21 @@ ApplicationWindow {
                 // first frame). Fall back to Qt's scalable renderer there.
                 renderType: Screen.devicePixelRatio % 1 === 0 ? TextEdit.NativeRendering : TextEdit.QtRendering
                 cursorDelegate: Rectangle {
+                    id: caretBar
+                    objectName: "editorCaret"
                     width: 1
                     color: win.textColor
+
+                    // The editor watches the viewport, so a move while it has
+                    // no focus hides this bar. Taking focus back does not
+                    // show it again.
+                    function keepShown() { caretBar.visible = true }
+
+                    Connections {
+                        target: editor
+                        function onCursorRectangleChanged() { Qt.callLater(caretBar.keepShown) }
+                        function onCursorVisibleChanged() { Qt.callLater(caretBar.keepShown) }
+                    }
                 }
                 onCursorRectangleChanged: editorFlick.ensureCursorVisible()
                 onCursorPositionChanged: backend.setCaretPosition(cursorPosition)
@@ -1147,6 +1169,51 @@ ApplicationWindow {
                 onClicked: fontPicker.opened ? fontPicker.close() : fontPicker.open()
             }
 
+            Item {
+                id: lineLengthButton
+                objectName: "lineLengthButton"
+                readonly property string tooltip: lineLengthPicker.opened ? "" : qsTr("Line length")
+                width: Math.max(win.scaledSize(16), lineLengthLabel.implicitWidth)
+                height: win.scaledSize(16)
+                opacity: 0.55
+
+                Label {
+                    id: lineLengthLabel
+                    objectName: "lineLengthLabel"
+                    anchors.centerIn: parent
+                    text: backend.editorColumns === 0 ? "↔" : backend.editorColumns
+                    color: win.mutedColor
+                    font.family: "IBM Plex Mono"
+                    font.pixelSize: win.scaledSize(13)
+                }
+
+                // Its own tooltip, since Material's is always the same dark grey.
+                ToolTip {
+                    id: lineLengthTip
+                    visible: lineLengthHit.containsMouse && lineLengthButton.tooltip.length > 0
+                    text: lineLengthButton.tooltip
+                    background: Rectangle {
+                        radius: 4
+                        color: win.panelColor
+                    }
+                    contentItem: Text {
+                        text: lineLengthTip.text
+                        font: lineLengthTip.font
+                        color: win.textColor
+                    }
+                }
+
+                MouseArea {
+                    id: lineLengthHit
+                    anchors.centerIn: parent
+                    width: parent.width * 1.75
+                    height: parent.height * 1.75
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: lineLengthPicker.opened ? lineLengthPicker.close() : lineLengthPicker.open()
+                }
+            }
+
             Label {
                 text: backend.status
                 color: win.mutedColor
@@ -1181,6 +1248,32 @@ ApplicationWindow {
             mutedColor: win.mutedColor
             highlightColor: backend.themeAccent
             onFontChosen: function(family) { backend.editorFont = family; }
+            onClosed: editor.forceActiveFocus()
+        }
+
+        LineLengthPicker {
+            id: lineLengthPicker
+            objectName: "lineLengthPicker"
+            // The hit area overhangs the button. Parenting to the button makes
+            // a press in that padding a press outside, which closes the picker
+            // and lets the click open it again.
+            parent: lineLengthHit
+            // A popup is not mirrored with its parent, so it opens towards the
+            // window's middle from the footer's end it sits at. The hit area's
+            // origin is outside the button; these offsets put the picker back
+            // on the button.
+            x: (Qt.application.layoutDirection === Qt.RightToLeft
+                ? lineLengthButton.width - width + 8 : -8) - lineLengthHit.x
+            y: -height - 10 - lineLengthHit.y
+            maximumHeight: Math.min(win.scaledSize(440), win.height - 80)
+            lengths: backend.editorColumnChoices
+            currentLength: backend.editorColumns
+            textScale: win.textScale
+            panelColor: win.panelColor
+            textColor: win.textColor
+            mutedColor: win.mutedColor
+            highlightColor: backend.themeAccent
+            onLengthChosen: function(columns) { backend.editorColumns = columns; }
             onClosed: editor.forceActiveFocus()
         }
 
