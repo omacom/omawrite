@@ -11,7 +11,10 @@ ApplicationWindow {
     height: 820
     minimumWidth: 720
     minimumHeight: 520
-    visible: true
+    // Shown in Component.onCompleted after restoring saved geometry, so
+    // compositors with auto-maximize (e.g. GNOME/Mutter) see the saved size
+    // instead of the 1280x820 fallback.
+    visible: false
     title: (backend.modified ? "* " : "") + backend.fileName + " - " + qsTr("Write")
 
     readonly property bool darkMode: backend.darkMode
@@ -1372,7 +1375,10 @@ ApplicationWindow {
         if (geometry.y >= 0) y = geometry.y;
         width = geometry.width;
         height = geometry.height;
-        if (geometry.maximized) showMaximized();
+        if (geometry.maximized)
+            showMaximized();
+        else
+            visible = true;
     }
 
     Component.onDestruction: {
