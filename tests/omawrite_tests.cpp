@@ -515,6 +515,57 @@ private slots:
         QSettings().remove(QStringLiteral("editor/font"));
     }
 
+    void remembersLineLength() {
+        QSettings().remove(QStringLiteral("editor/columns"));
+        const QScopeGuard cleanup([] {
+            QSettings().remove(QStringLiteral("editor/columns"));
+        });
+
+        QCOMPARE(Backend().editorColumns(), Backend::defaultEditorColumns());
+        QCOMPARE(Backend::defaultEditorColumns(), 65);
+        QCOMPARE(Backend().editorColumnChoices(),
+                 QStringList({QStringLiteral("65"), QStringLiteral("72"),
+                              QStringLiteral("80"), QStringLiteral("0")}));
+
+        {
+            Backend backend;
+            QSignalSpy columnsSpy(&backend, &Backend::editorColumnsChanged);
+            backend.setEditorColumns(72);
+            QCOMPARE(columnsSpy.count(), 1);
+            QCOMPARE(backend.editorColumns(), 72);
+            backend.setEditorColumns(72);
+            QCOMPARE(columnsSpy.count(), 1);
+            backend.setEditorColumns(64);
+            QCOMPARE(columnsSpy.count(), 1);
+            QCOMPARE(backend.editorColumns(), 72);
+        }
+
+        QCOMPARE(Backend().editorColumns(), 72);
+
+        {
+            Backend backend;
+            backend.setEditorColumns(80);
+            QCOMPARE(backend.editorColumns(), 80);
+        }
+        QCOMPARE(Backend().editorColumns(), 80);
+
+        // A truncated or unknown value falls back, and stays out of the file
+        // until a real choice replaces it.
+        QSettings().setValue(QStringLiteral("editor/columns"), QStringLiteral("wide"));
+        QCOMPARE(Backend().editorColumns(), 65);
+        QSettings().setValue(QStringLiteral("editor/columns"), 100);
+        QCOMPARE(Backend().editorColumns(), 65);
+        QSettings().setValue(QStringLiteral("editor/columns"), -1);
+        QCOMPARE(Backend().editorColumns(), 65);
+
+        {
+            Backend backend;
+            backend.setEditorColumns(0);
+            QCOMPARE(backend.editorColumns(), 0);
+        }
+        QCOMPARE(Backend().editorColumns(), 0);
+    }
+
     void findsStrikethroughOutsideCode() {
         const auto markup = MarkdownHighlighter::inlineMarkup(QStringLiteral("a ~~gone~~ b"));
         QCOMPARE(markup.size(), 1);
@@ -1170,6 +1221,127 @@ private slots:
         QTRY_VERIFY(picker->property("opened").toBool());
         QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, center);
         QTRY_VERIFY(!picker->property("visible").toBool());
+    }
+
+    void picksLineLengthFromTheFooter() {
+        QSettings().remove(QStringLiteral("editor/columns"));
+        const QScopeGuard cleanup([] {
+            QSettings().remove(QStringLiteral("editor/columns"));
+        });
+
+        const QString mainQmlPath = QFINDTESTDATA("../src/Main.qml");
+        QVERIFY(!mainQmlPath.isEmpty());
+
+        // Hungarian "Default" is the longest catalog string. The row has to
+        // fit it beside the number.
+        QTemporaryFile languageFile;
+        QVERIFY(languageFile.open());
+        languageFile.write("hu\n");
+        languageFile.flush();
+        Translator translator(languageFile.fileName(),
+                              QFileInfo(mainQmlPath).dir().filePath(QStringLiteral("i18n")));
+        QCoreApplication::installTranslator(&translator);
+
+        Backend backend;
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty(QStringLiteral("backend"), &backend);
+        QQmlComponent component(&engine, QUrl::fromLocalFile(mainQmlPath));
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        QScopedPointer<QObject> object(component.create());
+        auto *window = qobject_cast<QQuickWindow *>(object.data());
+        QVERIFY(window);
+        window->show();
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+
+        auto *button = window->findChild<QQuickItem *>(QStringLiteral("lineLengthButton"));
+        auto *label = window->findChild<QQuickItem *>(QStringLiteral("lineLengthLabel"));
+        QObject *picker = window->findChild<QObject *>(QStringLiteral("lineLengthPicker"));
+        QObject *editor = window->findChild<QObject *>(QStringLiteral("sourceEditor"));
+        QVERIFY(button && label && picker && editor);
+        QCOMPARE(label->property("text").toString(), QStringLiteral("65"));
+
+        const auto clickItem = [window](QQuickItem *item) {
+            const QPoint center = item->mapToScene(
+                QPointF(item->width() / 2, item->height() / 2)).toPoint();
+            QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, center);
+        };
+
+        clickItem(button);
+        QTRY_VERIFY(picker->property("opened").toBool());
+        // The hit area overhangs the button. A press there must close it
+        // without the click opening it again.
+        const QPoint padding = button->mapToScene(
+            QPointF(-1, button->height() / 2.0)).toPoint();
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, padding);
+        QCOMPARE(picker->property("opened").toBool(), false);
+
+        clickItem(button);
+        QTRY_VERIFY(picker->property("opened").toBool());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!picker->property("visible").toBool());
+        QCOMPARE(backend.editorColumns(), 65);
+        QTRY_VERIFY(editor->property("activeFocus").toBool());
+
+        clickItem(button);
+        QTRY_VERIFY(picker->property("opened").toBool());
+        // Repeater rows are visual children. They are not QObject children of
+        // the window, so findChild cannot see them.
+        const auto findVisual = [](auto &&self, QQuickItem *root, const QString &name) -> QQuickItem * {
+            if (!root)
+                return nullptr;
+            if (root->objectName() == name)
+                return root;
+            for (QQuickItem *child : root->childItems()) {
+                if (QQuickItem *found = self(self, child, name))
+                    return found;
+            }
+            return nullptr;
+        };
+        auto *option = findVisual(findVisual, window->contentItem(),
+                                  QStringLiteral("lineLengthOption80"));
+        QVERIFY(option);
+        auto *defaultRow = findVisual(findVisual, window->contentItem(),
+                                      QStringLiteral("lineLengthOption65"));
+        QVERIFY(defaultRow);
+        QQuickItem *numberLabel = nullptr;
+        QQuickItem *badgeLabel = nullptr;
+        const auto findLabels = [&](auto &&self, QQuickItem *root) -> void {
+            if (!root)
+                return;
+            const QString text = root->property("text").toString();
+            if (text == QStringLiteral("65"))
+                numberLabel = root;
+            else if (text.contains(QStringLiteral("Alapértelmezett")))
+                badgeLabel = root;
+            for (QQuickItem *child : root->childItems())
+                self(self, child);
+        };
+        findLabels(findLabels, defaultRow);
+        QVERIFY(numberLabel && badgeLabel);
+        QVERIFY(numberLabel->implicitWidth() <= numberLabel->width() + 0.5);
+        QVERIFY(badgeLabel->implicitWidth() <= badgeLabel->width() + 0.5);
+        QVERIFY(numberLabel->x() + numberLabel->implicitWidth() <= badgeLabel->x() + 0.5);
+        const int widthAt65 = editor->property("width").toInt();
+        clickItem(option);
+        QTRY_VERIFY(!picker->property("visible").toBool());
+        QCOMPARE(backend.editorColumns(), 80);
+        QCOMPARE(label->property("text").toString(), QStringLiteral("80"));
+        QVERIFY(editor->property("width").toInt() > widthAt65);
+        QTRY_VERIFY(editor->property("activeFocus").toBool());
+        QCOMPARE(Backend().editorColumns(), 80);
+
+        const int widthAt80 = editor->property("width").toInt();
+        clickItem(button);
+        QTRY_VERIFY(picker->property("opened").toBool());
+        auto *full = findVisual(findVisual, window->contentItem(),
+                                QStringLiteral("lineLengthOption0"));
+        QVERIFY(full);
+        clickItem(full);
+        QTRY_VERIFY(!picker->property("visible").toBool());
+        QCOMPARE(backend.editorColumns(), 0);
+        QCOMPARE(label->property("text").toString(), QString(QChar(0x2194)));
+        QVERIFY(editor->property("width").toInt() > widthAt80);
+        QCOMPARE(Backend().editorColumns(), 0);
     }
 
     void breaksLinesAfterInlineBackticks() {
@@ -3652,6 +3824,78 @@ private slots:
         QCOMPARE(backend.textScale(), 1.0);
     }
 
+    void keepsTheCaretWhenTheColumnChanges() {
+        QSettings().remove(QStringLiteral("editor/columns"));
+        const QScopeGuard cleanup([] {
+            QSettings().remove(QStringLiteral("editor/columns"));
+        });
+
+        const QString mainQmlPath = QFINDTESTDATA("../src/Main.qml");
+        QVERIFY(!mainQmlPath.isEmpty());
+
+        Backend backend;
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty(QStringLiteral("backend"), &backend);
+        QQmlComponent component(&engine, QUrl::fromLocalFile(mainQmlPath));
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        QScopedPointer<QObject> object(component.create());
+        auto *window = qobject_cast<QQuickWindow *>(object.data());
+        QVERIFY(window);
+        window->show();
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        // A restored narrow window clamps 65 and 80 to the same width.
+        window->setWidth(1280);
+        window->setHeight(820);
+        QCoreApplication::processEvents();
+
+        auto *editor = window->findChild<QQuickItem *>(QStringLiteral("sourceEditor"));
+        auto *flick = window->findChild<QQuickItem *>(QStringLiteral("editorScroll"));
+        QVERIFY(editor);
+        QVERIFY(flick);
+        editor->setProperty("text", QString(4000, QLatin1Char('a')));
+        QMetaObject::invokeMethod(editor, "forceActiveFocus");
+        editor->setProperty("cursorPosition", 4000);
+        QCoreApplication::processEvents();
+
+        auto *caret = window->findChild<QQuickItem *>(QStringLiteral("editorCaret"));
+        QVERIFY(caret);
+        QVERIFY(caret->property("visible").toBool());
+
+        auto *button = window->findChild<QQuickItem *>(QStringLiteral("lineLengthButton"));
+        QVERIFY(button);
+        const auto clickItem = [window](QQuickItem *item) {
+            const QPoint center = item->mapToScene(
+                QPointF(item->width() / 2.0, item->height() / 2.0)).toPoint();
+            QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, center);
+        };
+        const auto findVisual = [](auto &&self, QQuickItem *root, const QString &name) -> QQuickItem * {
+            if (!root)
+                return nullptr;
+            if (root->objectName() == name)
+                return root;
+            for (QQuickItem *child : root->childItems()) {
+                if (QQuickItem *found = self(self, child, name))
+                    return found;
+            }
+            return nullptr;
+        };
+
+        const int widthAt65 = editor->property("width").toInt();
+        clickItem(button);
+        auto *option = findVisual(findVisual, window->contentItem(),
+                                  QStringLiteral("lineLengthOption80"));
+        QVERIFY(option);
+        clickItem(option);
+        QTRY_VERIFY(editor->property("activeFocus").toBool());
+        QVERIFY(editor->property("width").toInt() > widthAt65);
+        QVERIFY(caret->property("visible").toBool());
+
+        const QRectF viewport(0, 0, flick->width(), flick->height());
+        const QRectF caretRect = flick->mapRectFromItem(
+            caret, QRectF(0, 0, caret->width(), caret->height()));
+        QVERIFY2(viewport.intersects(caretRect), "caret left the page after a column was picked");
+    }
+
     void keepsTextColumnInsideNarrowWindows() {
         const QString mainQmlPath = QFINDTESTDATA("../src/Main.qml");
         QVERIFY(!mainQmlPath.isEmpty());
@@ -3684,6 +3928,77 @@ private slots:
         QVERIFY(editor->property("width").toInt()
                 <= viewport->property("width").toInt());
         QVERIFY(editor->property("x").toInt() >= 0);
+    }
+
+    void sizesTheColumnToTheLineLength() {
+        QSettings().remove(QStringLiteral("editor/columns"));
+        const QScopeGuard cleanup([] {
+            QSettings().remove(QStringLiteral("editor/columns"));
+        });
+
+        const QString mainQmlPath = QFINDTESTDATA("../src/Main.qml");
+        QVERIFY(!mainQmlPath.isEmpty());
+
+        Backend backend;
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty(QStringLiteral("backend"), &backend);
+        QQmlComponent component(&engine, QUrl::fromLocalFile(mainQmlPath));
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        QScopedPointer<QObject> window(component.create());
+        QVERIFY2(window, qPrintable(component.errorString()));
+
+        QObject *editor = window->findChild<QObject *>(QStringLiteral("sourceEditor"));
+        QObject *metrics = window->findChild<QObject *>(QStringLiteral("writerFontMetrics"));
+        QVERIFY(editor && metrics);
+        QObject *viewport = editor->parent();
+        QVERIFY(viewport);
+
+        window->setProperty("width", 1280);
+        QCoreApplication::processEvents();
+        const qreal average = metrics->property("averageCharacterWidth").toDouble();
+        QVERIFY(average > 0);
+
+        for (int columns : {65, 72, 80}) {
+            backend.setEditorColumns(columns);
+            QCoreApplication::processEvents();
+            const int cap = qRound(average * columns);
+            const int marginLimit = qMax(360, 1280 - qRound(average * 20));
+            const int viewportLimit = qMax(0, 1280 - 48);
+            QVERIFY(cap <= marginLimit);
+            QVERIFY(cap <= viewportLimit);
+            QCOMPARE(editor->property("width").toInt(), cap);
+        }
+
+        backend.setEditorColumns(0);
+        QCoreApplication::processEvents();
+        const int marginLimit = qMax(360, 1280 - qRound(average * 20));
+        QCOMPARE(editor->property("width").toInt(), qMin(marginLimit, qMax(0, 1280 - 48)));
+        QVERIFY(editor->property("width").toInt() > qRound(average * 80));
+
+        // Where 65 columns no longer fits, full width uses that same margin.
+        const int lower = 360 + qRound(average * 20) + 1;
+        const int upper = qRound(average * 85) - 1;
+        QVERIFY(upper > lower);
+        const int squeezed = (lower + upper) / 2;
+        window->setProperty("width", squeezed);
+        QCoreApplication::processEvents();
+        backend.setEditorColumns(65);
+        QCoreApplication::processEvents();
+        const int squeezedWidth = editor->property("width").toInt();
+        QCOMPARE(squeezedWidth,
+                 qMin(qMax(360, squeezed - qRound(average * 20)), qMax(0, squeezed - 48)));
+        backend.setEditorColumns(0);
+        QCoreApplication::processEvents();
+        QCOMPARE(editor->property("width").toInt(), squeezedWidth);
+
+        window->setProperty("width", 394);
+        QCoreApplication::processEvents();
+        for (int columns : {65, 72, 80, 0}) {
+            backend.setEditorColumns(columns);
+            QCoreApplication::processEvents();
+            QVERIFY(editor->property("width").toInt() <= viewport->property("width").toInt());
+            QVERIFY(editor->property("x").toInt() >= 0);
+        }
     }
 
     void shortcutsDialogHasNoBindingLoop() {
