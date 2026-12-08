@@ -437,6 +437,11 @@ private slots:
     void suggestsSafeNames() {
         QCOMPARE(Backend::suggestedFileName(QStringLiteral("My first draft\nBody")),
                  QStringLiteral("My first draft.md"));
+        QCOMPARE(Backend::suggestedFileName(QStringLiteral("# My first draft\nBody")),
+                 QStringLiteral("My first draft.md"));
+        QCOMPARE(Backend::suggestedFileName(QStringLiteral("###### Deep\nBody")),
+                 QStringLiteral("Deep.md"));
+        QCOMPARE(Backend::suggestedFileName(QStringLiteral("#NoSpace")), QStringLiteral("#NoSpace.md"));
         QCOMPARE(Backend::suggestedFileName(QStringLiteral("A/B")), QStringLiteral("A-B.md"));
         QCOMPARE(Backend::suggestedFileName(QString()), QStringLiteral("Untitled.md"));
         QCOMPARE(Backend::suggestedFileName(QStringLiteral("Already.md")),
