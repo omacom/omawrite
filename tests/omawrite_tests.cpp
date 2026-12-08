@@ -4541,6 +4541,98 @@ private slots:
         QTRY_VERIFY(keep->property("activeFocus").toBool());
     }
 
+    void cursorRemainsVisibleAfterUnfocusedResizeAndOffscreenScroll() {
+        const QString mainQmlPath = QFINDTESTDATA("../src/Main.qml");
+        QVERIFY(!mainQmlPath.isEmpty());
+
+        Backend backend;
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty(QStringLiteral("backend"), &backend);
+        QQmlComponent component(&engine, QUrl::fromLocalFile(mainQmlPath));
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        QScopedPointer<QObject> object(component.create());
+        auto *window = qobject_cast<QQuickWindow *>(object.data());
+        QVERIFY(window);
+        window->resize(900, 500);
+        window->show();
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+
+        auto *editor = window->findChild<QQuickItem *>(QStringLiteral("sourceEditor"));
+        auto *flick = window->findChild<QQuickItem *>(QStringLiteral("editorScroll"));
+        QVERIFY(editor);
+        QVERIFY(flick);
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath(QStringLiteral("long.md"));
+        QByteArray lines;
+        for (int i = 0; i < 120; ++i)
+            lines += QByteArray("Line ") + QByteArray::number(i)
+                     + " of a multi-screen document for cursor visibility testing.\n";
+        writeFile(path, lines);
+        backend.open(QUrl::fromLocalFile(path));
+        QVERIFY(editor->flags().testFlag(QQuickItem::ItemObservesViewport));
+
+        QVERIFY(QMetaObject::invokeMethod(editor, "forceActiveFocus"));
+        QTRY_VERIFY(editor->property("cursorVisible").toBool());
+        QTest::qWait(50);
+
+        auto *cursor = editor->findChild<QQuickItem *>(QStringLiteral("editorCursor"));
+        QVERIFY(cursor);
+        QVERIFY(cursor->isVisible());
+
+        // Repro 1a: unfocused window resize (common on tiling WMs like Hyprland)
+        // shifts editor.x/y while cursorVisible is false, so Qt hides the cursorItem.
+        editor->setFocus(false);
+        QTRY_VERIFY(!editor->property("cursorVisible").toBool());
+        window->resize(1040, 560);
+        QTRY_VERIFY(window->width() == 1040);
+        QTest::qWait(50);
+        QVERIFY(QMetaObject::invokeMethod(editor, "forceActiveFocus"));
+        QTRY_VERIFY(editor->property("cursorVisible").toBool());
+        QVERIFY2(cursor->isVisible(), "Cursor stayed invisible after unfocused resize");
+
+        // Repro 1b: unfocused scroll changes contentY while cursorVisible is false,
+        // keeping line 0 within the viewport.
+        editor->setFocus(false);
+        QTRY_VERIFY(!editor->property("cursorVisible").toBool());
+        flick->setProperty("contentY", 10.0);
+        QTest::qWait(50);
+        QVERIFY(QMetaObject::invokeMethod(editor, "forceActiveFocus"));
+        QTRY_VERIFY(editor->property("cursorVisible").toBool());
+        QVERIFY2(cursor->isVisible(), "Cursor stayed invisible after unfocused scroll");
+
+        // Repro 2: scroll caret off-screen while focused, then click visible text
+        // without changing contentY (tested twice to confirm the binding survives
+        // Qt's imperative setVisible(false) calls).
+        for (int round = 0; round < 2; ++round) {
+            flick->setProperty("contentY", 0.0);
+            editor->setProperty("cursorPosition", 0);
+            QTest::qWait(50);
+            QVERIFY(cursor->isVisible());
+
+            const qreal scrollY = 800.0 + round * 120.0;
+            flick->setProperty("contentY", scrollY);
+            QTest::qWait(50);
+            QVERIFY(!cursor->isVisible());
+
+            // Click comfortably inside the visible viewport so ensureCursorVisible()
+            // does not change contentY.
+            const QPointF clickScene = flick->mapToScene(QPointF(flick->width() * 0.5, flick->height() * 0.5));
+            const int beforePos = editor->property("cursorPosition").toInt();
+            QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, clickScene.toPoint());
+            QTest::qWait(50);
+            QVERIFY(editor->property("cursorPosition").toInt() != beforePos);
+            QCOMPARE(flick->property("contentY").toReal(), scrollY);
+            QVERIFY2(cursor->isVisible(), "Cursor stayed invisible after clicking visible text without scrolling");
+        }
+
+        // Losing focus hides the cursor delegate immediately.
+        editor->setFocus(false);
+        QTRY_VERIFY(!editor->property("cursorVisible").toBool());
+        QVERIFY(!cursor->isVisible());
+    }
+
 private:
     // The character formats the highlighter gives a single line of text.
     static QList<QTextCharFormat> highlightedFormats(const QString &text, int caret = -1) {

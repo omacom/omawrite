@@ -694,9 +694,17 @@ ApplicationWindow {
                 // the compositor delivers the fractional scale after the
                 // first frame). Fall back to Qt's scalable renderer there.
                 renderType: Screen.devicePixelRatio % 1 === 0 ? TextEdit.NativeRendering : TextEdit.QtRendering
+                // Qt hides a custom cursorDelegate when ItemObservesViewport
+                // sees a transform change while unfocused or scrolled away,
+                // and never restores it on focus-in or cursor moves; bind
+                // visibility directly to focus and viewport overlap instead.
                 cursorDelegate: Rectangle {
+                    objectName: "editorCursor"
                     width: 1
                     color: win.textColor
+                    visible: editor.cursorVisible
+                             && editor.y + editor.cursorRectangle.y + editor.cursorRectangle.height > editorFlick.contentY
+                             && editor.y + editor.cursorRectangle.y < editorFlick.contentY + editorFlick.height
                 }
                 onCursorRectangleChanged: editorFlick.ensureCursorVisible()
                 onCursorPositionChanged: backend.setCaretPosition(cursorPosition)
