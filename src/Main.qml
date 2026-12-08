@@ -228,7 +228,8 @@ ApplicationWindow {
     }
 
     Shortcut {
-        sequences: ["Ctrl+?", "Ctrl+/", "F1"]
+        sequences: shortcutsDialog.toggleSequences
+        enabled: !shortcutsDialog.visible
         onActivated: shortcutsDialog.open()
     }
 

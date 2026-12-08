@@ -3771,6 +3771,39 @@ private slots:
         }
     }
 
+    void shortcutReferenceTogglesWithShortcut() {
+        const QString mainQmlPath = QFINDTESTDATA("../src/Main.qml");
+        Backend backend;
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty(QStringLiteral("backend"), &backend);
+        QQmlComponent component(&engine, QUrl::fromLocalFile(mainQmlPath));
+        QScopedPointer<QObject> object(component.create());
+        QVERIFY2(object, qPrintable(component.errorString()));
+        auto *window = qobject_cast<QQuickWindow *>(object.data());
+        QVERIFY(window);
+        window->show();
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QTRY_VERIFY(window->isActive());
+        QObject *dialog = window->findChild<QObject *>(QStringLiteral("shortcutsDialog"));
+        QVERIFY(dialog);
+
+        // Each alias opens the dialog and pressing it again closes it.
+        for (auto key : {Qt::Key_Slash, Qt::Key_Question, Qt::Key_F1}) {
+            const auto mods = key == Qt::Key_F1 ? Qt::NoModifier : Qt::ControlModifier;
+            QTest::keyClick(window, key, mods);
+            QTRY_VERIFY(dialog->property("opened").toBool());
+            QTest::keyClick(window, key, mods);
+            QTRY_VERIFY(!dialog->property("visible").toBool());
+        }
+
+        // Opening with one alias and closing with another works too.
+        QTest::keyClick(window, Qt::Key_F1);
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        QTest::keyClick(window, Qt::Key_Question, Qt::ControlModifier);
+        QTRY_VERIFY(!dialog->property("visible").toBool());
+    }
+
     void remembersLastSaveDirectory() {
         QTemporaryDir saveDirectory;
         QVERIFY(saveDirectory.isValid());
