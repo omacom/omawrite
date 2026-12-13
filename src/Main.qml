@@ -717,7 +717,11 @@ ApplicationWindow {
                         target: editor
                         function onCursorPositionChanged() {
                             caret.lit = true;
-                            caretBlink.restart();
+                            // restart() would also start a timer that is off
+                            // because blinking is disabled or the editor is
+                            // unfocused, so only push back one that runs.
+                            if (caretBlink.running)
+                                caretBlink.restart();
                         }
                     }
                 }

@@ -696,6 +696,24 @@ private slots:
         QCOMPARE(caret->opacity(), qreal(1));
         QTest::qWait(flashTime);
         QCOMPARE(caret->opacity(), qreal(1));
+
+        // Moving the caret from code while unfocused does not start it again.
+        editor->setProperty("cursorPosition", 0);
+        QTest::qWait(flashTime);
+        QCOMPARE(caret->opacity(), qreal(1));
+
+        // With blinking turned off, a focused caret stays lit as it moves.
+        QStyleHints *hints = QGuiApplication::styleHints();
+        hints->setCursorFlashTime(0);
+        auto restoreFlashTime = qScopeGuard([&] { hints->setCursorFlashTime(flashTime); });
+        QMetaObject::invokeMethod(editor, "forceActiveFocus");
+        QTRY_VERIFY(editor->property("cursorVisible").toBool());
+        QTest::keyClick(window, Qt::Key_B);
+        QTest::keyClick(window, Qt::Key_Left);
+        for (int i = 0; i < 10; ++i) {
+            QTest::qWait(20);
+            QCOMPARE(caret->opacity(), qreal(1));
+        }
     }
 
     void searchFollowsEditsWithoutTakingTheCaret() {
