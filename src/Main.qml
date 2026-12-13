@@ -694,9 +694,32 @@ ApplicationWindow {
                 // the compositor delivers the fractional scale after the
                 // first frame). Fall back to Qt's scalable renderer there.
                 renderType: Screen.devicePixelRatio % 1 === 0 ? TextEdit.NativeRendering : TextEdit.QtRendering
+                // A custom delegate never blinks on its own, and a hairline in
+                // the text colour is easy to lose in a paragraph: draw it 2px
+                // wide in the accent colour and blink it at the system rate,
+                // solid again whenever the caret moves.
                 cursorDelegate: Rectangle {
-                    width: 1
-                    color: win.textColor
+                    id: caret
+                    objectName: "editorCursor"
+                    width: 2
+                    color: backend.themeAccent
+                    property bool lit: true
+                    opacity: lit ? 1 : 0
+                    Timer {
+                        id: caretBlink
+                        interval: Math.max(1, Qt.styleHints.cursorFlashTime / 2)
+                        running: Qt.styleHints.cursorFlashTime > 0 && editor.cursorVisible
+                        repeat: true
+                        onTriggered: caret.lit = !caret.lit
+                        onRunningChanged: caret.lit = true
+                    }
+                    Connections {
+                        target: editor
+                        function onCursorPositionChanged() {
+                            caret.lit = true;
+                            caretBlink.restart();
+                        }
+                    }
                 }
                 onCursorRectangleChanged: editorFlick.ensureCursorVisible()
                 onCursorPositionChanged: backend.setCaretPosition(cursorPosition)
