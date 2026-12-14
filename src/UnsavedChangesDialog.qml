@@ -5,6 +5,7 @@ Dialog {
     id: root
 
     property string fileName: "Untitled.md"
+    property string saveError: ""
     property bool darkMode: true
     property color pageColor: darkMode ? "#101010" : "#f4f4f4"
     property color textColor: darkMode ? "#d0d0d0" : "#42464c"
@@ -16,6 +17,7 @@ Dialog {
     property real textScale: 1
 
     signal saveRequested()
+    signal saveAsRequested()
     signal discardRequested()
     signal cancelRequested()
 
@@ -76,8 +78,12 @@ Dialog {
         }
 
         Label {
+            objectName: "unsavedMessageLabel"
             width: parent.width
-            text: qsTr("Save changes to %1 first?").arg(root.fileName)
+            text: root.saveError !== ""
+                ? root.saveError
+                : qsTr("Save changes to %1 first?").arg(root.fileName)
+            textFormat: Text.PlainText
             color: root.textColor
             wrapMode: Text.Wrap
             font.family: "IBM Plex Mono"
@@ -99,6 +105,7 @@ Dialog {
 
             SquareDialogButton {
                 id: cancelButton
+                objectName: "unsavedCancelButton"
                 mnemonicLabel: qsTr("&Cancel")
                 darkMode: root.darkMode
                 textScale: root.textScale
@@ -112,6 +119,7 @@ Dialog {
 
             SquareDialogButton {
                 id: discardButton
+                objectName: "unsavedDiscardButton"
                 mnemonicLabel: qsTr("&Discard")
                 darkMode: root.darkMode
                 textScale: root.textScale
@@ -128,7 +136,8 @@ Dialog {
 
             SquareDialogButton {
                 id: saveButton
-                mnemonicLabel: qsTr("&Save")
+                objectName: "unsavedSaveButton"
+                mnemonicLabel: root.saveError !== "" ? qsTr("&Save As") : qsTr("&Save")
                 primary: true
                 darkMode: root.darkMode
                 textScale: root.textScale
@@ -139,8 +148,12 @@ Dialog {
                 KeyNavigation.tab: cancelButton
                 KeyNavigation.backtab: discardButton
                 onClicked: {
+                    var saveAs = root.saveError !== "";
                     root.close();
-                    root.saveRequested();
+                    if (saveAs)
+                        root.saveAsRequested();
+                    else
+                        root.saveRequested();
                 }
             }
         }

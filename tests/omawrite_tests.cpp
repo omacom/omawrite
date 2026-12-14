@@ -327,6 +327,17 @@ static QStringList catalogProblems(const QString &folder) {
                 problems << code + QStringLiteral(": ") + QLatin1String(label) + QStringLiteral(": has an access key Qt cannot bind");
             keys << key;
         }
+        if (english.contains(QLatin1String("&Save As"))) {
+            const QString translated = catalog.value(QLatin1String("&Save As")).toString(QStringLiteral("&Save As"));
+            const QString key = accessKey(translated);
+            const QStringList sharedWith = keys.mid(0, 2);
+            if (key.isEmpty())
+                problems << code + QStringLiteral(": &Save As: needs an access key");
+            else if (sharedWith.contains(key))
+                problems << code + QStringLiteral(": &Save As: shares its access key");
+            else if (QKeySequence(key).count() != 1 || QKeySequence(key)[0].key() == Qt::Key_unknown)
+                problems << code + QStringLiteral(": &Save As: has an access key Qt cannot bind");
+        }
     }
     return problems;
 }
@@ -4123,6 +4134,10 @@ private slots:
     }
 
     void dropsAPendingCloseWhenItsSaveFails() {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const QString writablePath = directory.filePath(QStringLiteral("later.md"));
+
         const QString mainQmlPath = QFINDTESTDATA("../src/Main.qml");
         QVERIFY(!mainQmlPath.isEmpty());
 
@@ -4131,8 +4146,12 @@ private slots:
         engine.rootContext()->setContextProperty(QStringLiteral("backend"), &backend);
         QQmlComponent component(&engine, QUrl::fromLocalFile(mainQmlPath));
         QVERIFY2(component.isReady(), qPrintable(component.errorString()));
-        QScopedPointer<QObject> window(component.create());
-        QVERIFY2(window, qPrintable(component.errorString()));
+        QScopedPointer<QObject> object(component.create());
+        QVERIFY2(object, qPrintable(component.errorString()));
+        auto *window = qobject_cast<QQuickWindow *>(object.data());
+        QVERIFY(window);
+        QObject *dialog = window->findChild<QObject *>(QStringLiteral("unsavedChangesDialog"));
+        QVERIFY(dialog);
 
         // The writer chose Save in the close prompt, and the save failed.
         window->setProperty("pendingAction", QStringLiteral("close"));
@@ -4140,10 +4159,258 @@ private slots:
         QSignalSpy failedSpy(&backend, &Backend::saveFailed);
         backend.saveAs(QUrl::fromLocalFile(QStringLiteral("/nonexistent-dir/x.md")));
         QCOMPARE(failedSpy.count(), 1);
+        const QString error = failedSpy.first().at(0).toString();
+        QVERIFY2(error.startsWith(QStringLiteral("Could not save x.md: ")), qPrintable(error));
 
-        // A later save, such as an auto-save, must not close the window.
-        QCOMPARE(window->property("pendingAction").toString(), QString());
+        // The prompt stays up with the reason, while a later unrelated save
+        // (such as an auto-save) must not close the window.
         QVERIFY(!window->property("awaitingPendingSave").toBool());
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        QCOMPARE(dialog->property("saveError").toString(), error);
+
+        backend.saveAs(QUrl::fromLocalFile(writablePath));
+        QVERIFY(!window->property("closeConfirmed").toBool());
+
+        // Cancelling the prompt drops the pending close cleanly.
+        QVERIFY(QMetaObject::invokeMethod(dialog, "reject"));
+        QTRY_VERIFY(!dialog->property("opened").toBool());
+        QCOMPARE(window->property("pendingAction").toString(), QString());
+        QCOMPARE(dialog->property("saveError").toString(), QString());
+    }
+
+    void ctrlSOnReadOnlyFilePreservesFileAndSurfacesReason() {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const QString path = directory.filePath(QStringLiteral("note.md"));
+        writeFile(path, "original\n");
+        const auto restoreWritable = qScopeGuard([&path] {
+            QFile::setPermissions(path, QFile::ReadOwner | QFile::WriteOwner
+                                      | QFile::ReadGroup | QFile::ReadOther);
+        });
+        QVERIFY(QFile::setPermissions(path, QFile::ReadOwner | QFile::ReadGroup | QFile::ReadOther));
+        QVERIFY(!QFileInfo(path).isWritable());
+
+        const QString mainQmlPath = QFINDTESTDATA("../src/Main.qml");
+        QVERIFY(!mainQmlPath.isEmpty());
+
+        BindingLoopCounter loops;
+        Backend backend;
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty(QStringLiteral("backend"), &backend);
+        QQmlComponent component(&engine, QUrl::fromLocalFile(mainQmlPath));
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        QScopedPointer<QObject> object(component.create());
+        QVERIFY2(object, qPrintable(component.errorString()));
+        const auto forgetDraft = qScopeGuard([&backend] { backend.discardRecovery(); });
+        auto *window = qobject_cast<QQuickWindow *>(object.data());
+        QVERIFY(window);
+        window->show();
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+
+        QObject *editor = window->findChild<QObject *>(QStringLiteral("sourceEditor"));
+        QObject *dialog = window->findChild<QObject *>(QStringLiteral("unsavedChangesDialog"));
+        QObject *statusLabel = window->findChild<QObject *>(QStringLiteral("statusLabel"));
+        QVERIFY(editor && dialog && statusLabel);
+
+        backend.open(QUrl::fromLocalFile(path));
+        QCOMPARE(backend.documentText(), QStringLiteral("original\n"));
+        QVERIFY(!backend.modified());
+
+        editor->setProperty("text", QStringLiteral("original\nedited\n"));
+        QTRY_VERIFY(backend.modified());
+
+        QSignalSpy failedSpy(&backend, &Backend::saveFailed);
+        QTest::keyClick(window, Qt::Key_S, Qt::ControlModifier);
+        QTRY_COMPARE(failedSpy.count(), 1);
+
+        // Read-only file on disk and edited buffer are both preserved.
+        QCOMPARE(readFile(path), QByteArray("original\n"));
+        QCOMPARE(backend.documentText(), QStringLiteral("original\nedited\n"));
+        QVERIFY(backend.modified());
+        QVERIFY(!dialog->property("opened").toBool());
+
+        // The actual failure reason reaches both backend.status and the footer,
+        // without repeating the full folder path.
+        const QString status = backend.status();
+        QVERIFY2(status.startsWith(QStringLiteral("Could not save note.md: ")), qPrintable(status));
+        QVERIFY2(status.contains(QStringLiteral("not writable"), Qt::CaseInsensitive),
+                 qPrintable(status));
+        QVERIFY2(!status.contains(directory.path()), qPrintable(status));
+        QCOMPARE(statusLabel->property("text").toString(), status);
+        QVERIFY(statusLabel->property("visible").toBool());
+
+        // Auto-save does not keep retrying a failed write to the same file.
+        QTest::qWait(700);
+        QCOMPARE(failedSpy.count(), 1);
+        QCOMPARE(readFile(path), QByteArray("original\n"));
+        QCOMPARE(loops.count(), 0);
+    }
+
+    void closeWithSaveOnReadOnlyFileOffersSaveAsDiscardAndCancel() {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const QString path = directory.filePath(QStringLiteral("note.md"));
+        const QString otherReadOnlyPath = directory.filePath(QStringLiteral("locked.md"));
+        const QString copyPath = directory.filePath(QStringLiteral("copy.md"));
+        writeFile(path, "original\n");
+        writeFile(otherReadOnlyPath, "locked\n");
+        const auto restoreWritable = qScopeGuard([&path, &otherReadOnlyPath] {
+            const auto rw = QFile::ReadOwner | QFile::WriteOwner | QFile::ReadGroup | QFile::ReadOther;
+            QFile::setPermissions(path, rw);
+            QFile::setPermissions(otherReadOnlyPath, rw);
+        });
+        QVERIFY(QFile::setPermissions(path, QFile::ReadOwner | QFile::ReadGroup | QFile::ReadOther));
+        QVERIFY(QFile::setPermissions(otherReadOnlyPath,
+                                      QFile::ReadOwner | QFile::ReadGroup | QFile::ReadOther));
+        QVERIFY(!QFileInfo(path).isWritable());
+        QVERIFY(!QFileInfo(otherReadOnlyPath).isWritable());
+
+        const QString mainQmlPath = QFINDTESTDATA("../src/Main.qml");
+        QVERIFY(!mainQmlPath.isEmpty());
+
+        // Flow 1 & 2: Close -> Save fails -> Cancel keeps edits; then Close ->
+        // Save fails -> Save As to another read-only file keeps prompt up ->
+        // Save As to a writable path saves and closes.
+        {
+            Backend backend;
+            QQmlEngine engine;
+            engine.rootContext()->setContextProperty(QStringLiteral("backend"), &backend);
+            QQmlComponent component(&engine, QUrl::fromLocalFile(mainQmlPath));
+            QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+            QScopedPointer<QObject> object(component.create());
+            QVERIFY2(object, qPrintable(component.errorString()));
+            const auto forgetDraft = qScopeGuard([&backend] { backend.discardRecovery(); });
+            auto *window = qobject_cast<QQuickWindow *>(object.data());
+            QVERIFY(window);
+            window->show();
+            QVERIFY(QTest::qWaitForWindowExposed(window));
+
+            QObject *editor = window->findChild<QObject *>(QStringLiteral("sourceEditor"));
+            QObject *dialog = window->findChild<QObject *>(QStringLiteral("unsavedChangesDialog"));
+            QObject *messageLabel = dialog ? dialog->findChild<QObject *>(QStringLiteral("unsavedMessageLabel")) : nullptr;
+            QObject *saveButton = dialog ? dialog->findChild<QObject *>(QStringLiteral("unsavedSaveButton")) : nullptr;
+            QVERIFY(editor && dialog && messageLabel && saveButton);
+
+            backend.open(QUrl::fromLocalFile(path));
+            editor->setProperty("text", QStringLiteral("edited\n"));
+            QTRY_VERIFY(backend.modified());
+
+            QSignalSpy failedSpy(&backend, &Backend::saveFailed);
+            QSignalSpy saveDialogSpy(&backend, &Backend::saveDialogRequested);
+
+            window->close();
+            QTRY_VERIFY(dialog->property("opened").toBool());
+            QVERIFY(window->isVisible());
+            QVERIFY(!window->property("closeConfirmed").toBool());
+            QCOMPARE(dialog->property("saveError").toString(), QString());
+            QCOMPARE(saveButton->property("text").toString(), QStringLiteral("Save"));
+
+            // Pick Save: fails without closing or touching the read-only file,
+            // and keeps the prompt open with the reason and Save As.
+            QTest::keyClick(window, Qt::Key_S);
+            QTRY_COMPARE(failedSpy.count(), 1);
+            QTRY_VERIFY(dialog->property("opened").toBool());
+            QVERIFY(window->isVisible());
+            QVERIFY(!window->property("closeConfirmed").toBool());
+            QCOMPARE(readFile(path), QByteArray("original\n"));
+            QCOMPARE(backend.documentText(), QStringLiteral("edited\n"));
+            QVERIFY(backend.modified());
+            const QString firstError = dialog->property("saveError").toString();
+            QVERIFY2(firstError.startsWith(QStringLiteral("Could not save note.md: ")),
+                     qPrintable(firstError));
+            QVERIFY2(firstError.contains(QStringLiteral("not writable"), Qt::CaseInsensitive),
+                     qPrintable(firstError));
+            QCOMPARE(messageLabel->property("text").toString(), firstError);
+            QCOMPARE(saveButton->property("text").toString(), QStringLiteral("Save As"));
+            QTRY_VERIFY(saveButton->property("activeFocus").toBool());
+
+            // Cancel returns to the edited buffer with the file untouched.
+            QTest::keyClick(window, Qt::Key_C);
+            QTRY_VERIFY(!dialog->property("opened").toBool());
+            QVERIFY(window->isVisible());
+            QVERIFY(!window->property("closeConfirmed").toBool());
+            QCOMPARE(window->property("pendingAction").toString(), QString());
+            QVERIFY(!window->property("awaitingPendingSave").toBool());
+            QCOMPARE(dialog->property("saveError").toString(), QString());
+            QCOMPARE(backend.documentText(), QStringLiteral("edited\n"));
+            QVERIFY(backend.modified());
+            QCOMPARE(readFile(path), QByteArray("original\n"));
+
+            // Close again -> Save fails -> Save As to another read-only target
+            // keeps the prompt up with the new reason.
+            window->close();
+            QTRY_VERIFY(dialog->property("opened").toBool());
+            QCOMPARE(saveButton->property("text").toString(), QStringLiteral("Save"));
+            QTest::keyClick(window, Qt::Key_S);
+            QTRY_COMPARE(failedSpy.count(), 2);
+            QTRY_VERIFY(dialog->property("opened").toBool());
+            QCOMPARE(saveButton->property("text").toString(), QStringLiteral("Save As"));
+
+            QTest::keyClick(window, Qt::Key_S);
+            QTRY_COMPARE(saveDialogSpy.count(), 1);
+            QTRY_VERIFY(!dialog->property("opened").toBool());
+            QVERIFY(window->property("awaitingPendingSave").toBool());
+            QCOMPARE(window->property("pendingAction").toString(), QStringLiteral("close"));
+
+            backend.saveAs(QUrl::fromLocalFile(otherReadOnlyPath));
+            QTRY_COMPARE(failedSpy.count(), 3);
+            QTRY_VERIFY(dialog->property("opened").toBool());
+            QVERIFY(window->isVisible());
+            QVERIFY(!window->property("closeConfirmed").toBool());
+            QCOMPARE(readFile(otherReadOnlyPath), QByteArray("locked\n"));
+            QVERIFY2(dialog->property("saveError").toString().contains(QStringLiteral("locked.md")),
+                     qPrintable(dialog->property("saveError").toString()));
+
+            // Save As again (via Enter on the focused button) to a writable
+            // file writes the edits there, leaves the read-only file intact,
+            // and finishes closing the window.
+            QTRY_VERIFY(saveButton->property("activeFocus").toBool());
+            QTest::keyClick(window, Qt::Key_Return);
+            QTRY_COMPARE(saveDialogSpy.count(), 2);
+            backend.saveAs(QUrl::fromLocalFile(copyPath));
+            QTRY_VERIFY(!window->isVisible());
+            QVERIFY(window->property("closeConfirmed").toBool());
+            QVERIFY(!backend.modified());
+            QCOMPARE(readFile(copyPath), QByteArray("edited\n"));
+            QCOMPARE(readFile(path), QByteArray("original\n"));
+        }
+
+        // Flow 3: Close -> Save fails -> Discard closes without writing.
+        {
+            Backend backend;
+            QQmlEngine engine;
+            engine.rootContext()->setContextProperty(QStringLiteral("backend"), &backend);
+            QQmlComponent component(&engine, QUrl::fromLocalFile(mainQmlPath));
+            QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+            QScopedPointer<QObject> object(component.create());
+            QVERIFY2(object, qPrintable(component.errorString()));
+            const auto forgetDraft = qScopeGuard([&backend] { backend.discardRecovery(); });
+            auto *window = qobject_cast<QQuickWindow *>(object.data());
+            QVERIFY(window);
+            window->show();
+            QVERIFY(QTest::qWaitForWindowExposed(window));
+
+            QObject *editor = window->findChild<QObject *>(QStringLiteral("sourceEditor"));
+            QObject *dialog = window->findChild<QObject *>(QStringLiteral("unsavedChangesDialog"));
+            QVERIFY(editor && dialog);
+
+            backend.open(QUrl::fromLocalFile(path));
+            editor->setProperty("text", QStringLiteral("discard me\n"));
+            QTRY_VERIFY(backend.modified());
+
+            QSignalSpy failedSpy(&backend, &Backend::saveFailed);
+            window->close();
+            QTRY_VERIFY(dialog->property("opened").toBool());
+            QTest::keyClick(window, Qt::Key_S);
+            QTRY_COMPARE(failedSpy.count(), 1);
+            QTRY_VERIFY(dialog->property("opened").toBool());
+            QVERIFY(!dialog->property("saveError").toString().isEmpty());
+
+            QTest::keyClick(window, Qt::Key_D);
+            QTRY_VERIFY(!window->isVisible());
+            QVERIFY(window->property("closeConfirmed").toBool());
+            QCOMPARE(readFile(path), QByteArray("original\n"));
+        }
     }
 
     void savesInAFolderItCannotWriteNewFilesIn() {

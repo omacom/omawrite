@@ -63,8 +63,10 @@ ApplicationWindow {
 
         close.accepted = false;
         pendingAction = "close";
-        if (!unsavedChangesDialog.opened)
+        if (!unsavedChangesDialog.opened) {
+            unsavedChangesDialog.saveError = "";
             unsavedChangesDialog.open();
+        }
     }
 
     function requestOpen(url) {
@@ -74,6 +76,7 @@ ApplicationWindow {
         }
         pendingOpenUrl = url;
         pendingAction = "open";
+        unsavedChangesDialog.saveError = "";
         unsavedChangesDialog.open();
     }
 
@@ -320,6 +323,7 @@ ApplicationWindow {
             // pending close or open, never an auto-save that lands meanwhile.
             const confirmed = win.awaitingPendingSave;
             win.awaitingPendingSave = false;
+            unsavedChangesDialog.saveError = "";
             if (confirmed && win.pendingAction !== "")
                 win.completePendingAction();
         }
@@ -334,11 +338,17 @@ ApplicationWindow {
             }
         }
 
-        function onSaveFailed() {
-            // A failed save leaves the document as it was, so the close or
-            // open it was for is off; a later save must not carry it out.
+        function onSaveFailed(message) {
+            const wasPending = win.awaitingPendingSave && win.pendingAction !== "";
+            // A failed save leaves the document as it was, so a later unrelated
+            // save must not carry out the pending close or open.
             win.awaitingPendingSave = false;
-            win.pendingAction = "";
+            if (wasPending) {
+                unsavedChangesDialog.saveError = message;
+                unsavedChangesDialog.open();
+            } else if (!unsavedChangesDialog.opened) {
+                win.pendingAction = "";
+            }
         }
 
         function onExternalChangeDetected(deleted, locallyModified) {
@@ -363,6 +373,7 @@ ApplicationWindow {
             if (forSave) {
                 win.awaitingPendingSave = false;
                 win.pendingAction = "";
+                unsavedChangesDialog.saveError = "";
             }
         }
 
@@ -370,6 +381,7 @@ ApplicationWindow {
             if (forSave) {
                 win.awaitingPendingSave = false;
                 win.pendingAction = "";
+                unsavedChangesDialog.saveError = "";
             }
             backend.setStatus(message);
         }
@@ -395,6 +407,7 @@ ApplicationWindow {
         onClosed: backend.holdAutoSave(false)
 
         onDiscardRequested: {
+            unsavedChangesDialog.saveError = "";
             backend.discardRecovery();
             win.completePendingAction();
         }
@@ -403,7 +416,16 @@ ApplicationWindow {
             win.awaitingPendingSave = true;
             backend.save();
         }
-        onCancelRequested: win.pendingAction = ""
+
+        onSaveAsRequested: {
+            win.awaitingPendingSave = true;
+            backend.saveAsDialog();
+        }
+
+        onCancelRequested: {
+            unsavedChangesDialog.saveError = "";
+            win.pendingAction = "";
+        }
     }
 
     ExternalChangeDialog {
@@ -1110,6 +1132,7 @@ ApplicationWindow {
 
             // Brighter while there are unsaved changes, as in Plain.
             FooterIconButton {
+                id: saveIcon
                 objectName: "saveButton"
                 iconName: "save"
                 size: win.scaledSize(16)
@@ -1122,6 +1145,7 @@ ApplicationWindow {
             }
 
             FooterIconButton {
+                id: openIcon
                 objectName: "openButton"
                 iconName: "open"
                 size: win.scaledSize(16)
@@ -1148,6 +1172,7 @@ ApplicationWindow {
             }
 
             Label {
+                objectName: "statusLabel"
                 text: backend.status
                 color: win.mutedColor
                 opacity: 0.55
@@ -1155,7 +1180,9 @@ ApplicationWindow {
                 font.pixelSize: win.scaledSize(11)
                 visible: text !== ""
                 elide: Text.ElideRight
-                width: Math.min(360, win.width / 3)
+                width: Math.min(implicitWidth, Math.max(0,
+                    win.width - saveIcon.width - openIcon.width - fontButton.width
+                    - footerStatus.spacing * 3 - wordCountLabel.width - 48))
                 anchors.verticalCenter: parent.verticalCenter
             }
         }
@@ -1185,6 +1212,7 @@ ApplicationWindow {
         }
 
         Label {
+            id: wordCountLabel
             anchors.right: parent.right
             anchors.bottom: parent.bottom
             anchors.rightMargin: 12
