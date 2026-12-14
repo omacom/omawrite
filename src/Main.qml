@@ -1111,6 +1111,7 @@ ApplicationWindow {
             // Brighter while there are unsaved changes, as in Plain.
             FooterIconButton {
                 objectName: "saveButton"
+                visible: backend.showFooter
                 iconName: "save"
                 size: win.scaledSize(16)
                 iconColor: backend.modified ? win.textColor : win.mutedColor
@@ -1123,6 +1124,7 @@ ApplicationWindow {
 
             FooterIconButton {
                 objectName: "openButton"
+                visible: backend.showFooter
                 iconName: "open"
                 size: win.scaledSize(16)
                 iconColor: win.mutedColor
@@ -1136,6 +1138,7 @@ ApplicationWindow {
             FooterIconButton {
                 id: fontButton
                 objectName: "fontButton"
+                visible: backend.showFooter
                 iconName: "font"
                 size: win.scaledSize(16)
                 iconColor: win.mutedColor
@@ -1148,6 +1151,7 @@ ApplicationWindow {
             }
 
             Label {
+                objectName: "footerMessage"
                 text: backend.status
                 color: win.mutedColor
                 opacity: 0.55
@@ -1189,6 +1193,8 @@ ApplicationWindow {
             anchors.bottom: parent.bottom
             anchors.rightMargin: 12
             anchors.bottomMargin: 10
+            objectName: "wordCount"
+            visible: backend.showFooter
             text: qsTr("%n Words", "", backend.wordCount)
             color: win.mutedColor
             opacity: 0.75
