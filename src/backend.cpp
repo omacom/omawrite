@@ -142,6 +142,20 @@ char32_t decodeCodePoint(const QChar *data, qsizetype size, qsizetype &index) {
     return unit;
 }
 
+// Shorten the full target path inside Qt's error string so the reason stays
+// legible in the footer and dialog without repeating long folder prefixes.
+QString saveErrorReason(const QSaveFile &file, const QString &localPath,
+                        const QString &targetName) {
+    QString reason = file.errorString().trimmed();
+    if (reason.isEmpty())
+        return {};
+    if (!targetName.isEmpty() && !localPath.isEmpty()) {
+        reason.replace(QDir::toNativeSeparators(localPath), targetName);
+        reason.replace(localPath, targetName);
+    }
+    return reason;
+}
+
 }
 
 QString Backend::normalizedLinkUrl(const QString &clipboardText) {
@@ -965,20 +979,28 @@ void Backend::setStatus(const QString &status) {
 }
 
 void Backend::saveTo(const QUrl &url) {
+    const auto fail = [this, &url](const QString &message) {
+        if (url == m_fileUrl)
+            suspendAutoSave();
+        setStatus(message);
+        emit saveFailed(message);
+    };
+
     if (!url.isLocalFile()) {
-        setStatus(tr("Only local files can be saved."));
-        emit saveFailed();
+        fail(tr("Only local files can be saved."));
         return;
     }
 
-    const QString targetName = QFileInfo(url.toLocalFile()).fileName();
-    QSaveFile file(url.toLocalFile());
+    const QString localPath = url.toLocalFile();
+    const QString targetName = QFileInfo(localPath).fileName();
+    QSaveFile file(localPath);
     // Without a temporary file beside it, as in a folder only the file itself
     // may be written in, write the file in place rather than fail.
     file.setDirectWriteFallback(true);
     if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
-        setStatus(tr("Could not save %1.").arg(targetName));
-        emit saveFailed();
+        const QString reason = saveErrorReason(file, localPath, targetName);
+        fail(reason.isEmpty() ? tr("Could not save %1.").arg(targetName)
+                              : tr("Could not save %1: %2").arg(targetName, reason));
         return;
     }
 
@@ -994,8 +1016,9 @@ void Backend::saveTo(const QUrl &url) {
     // returning false (and leaving the original untouched) on any write error.
     if (!file.commit()) {
         watchCurrentFile();
-        setStatus(tr("Could not write %1.").arg(targetName));
-        emit saveFailed();
+        const QString reason = saveErrorReason(file, localPath, targetName);
+        fail(reason.isEmpty() ? tr("Could not write %1.").arg(targetName)
+                              : tr("Could not write %1: %2").arg(targetName, reason));
         return;
     }
 

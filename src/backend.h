@@ -123,7 +123,7 @@ signals:
     void textScaleChanged();
     void themeColorsChanged();
     void editorFontChanged();
-    void saveFailed();
+    void saveFailed(const QString &message);
     void openDialogRequested();
     void saveDialogRequested(const QUrl &suggestedUrl);
     void saveSucceeded();
