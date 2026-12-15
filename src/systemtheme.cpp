@@ -33,19 +33,6 @@ bool colorSchemeIsDark(const QVariant &value, bool *known) {
     return false;
 }
 
-// GNOME's text-scaling-factor is the desktop-wide "apparent text size" knob;
-// omarchy drives it from `omarchy display text size`, anchored so the default
-// 12px maps to 1.0. Ignore nonsense values and cap the range GNOME allows.
-qreal sanitizedTextScale(const QVariant &value, bool *known) {
-    bool ok = false;
-    const qreal scale = unwrapVariant(value).toDouble(&ok);
-    if (!ok || scale <= 0)
-        return 1.0;
-
-    *known = true;
-    return qBound(0.5, scale, 3.0);
-}
-
 // Ask the desktop portal for a single setting, returning an invalid variant
 // when the portal is missing or slow to answer; the short timeout keeps a
 // stalled portal from holding up the GUI thread.
@@ -68,24 +55,13 @@ QVariant portalSetting(const QString &nameSpace, const QString &key) {
     return reply.value().variant();
 }
 
-bool gsettingsSchemeIsDark(const QVariant &value, bool *known) {
-    const QString scheme = unwrapVariant(value).toString();
-    if (scheme.contains(QStringLiteral("prefer-dark"))) {
-        *known = true;
-        return true;
-    }
-    if (scheme.contains(QStringLiteral("prefer-light"))) {
-        *known = true;
-        return false;
-    }
-
-    return false;
-}
 }
 
 SystemTheme::SystemTheme(QObject *parent) : QObject(parent) {
     m_darkMode = detectDarkMode();
-    m_textScale = detectTextScale();
+    m_textScale = m_omarchyTextScale.scale();
+    connect(&m_omarchyTextScale, &OmarchyTextScale::changed, this,
+            [this] { setTextScale(m_omarchyTextScale.scale()); });
 
     if (QGuiApplication::styleHints()) {
         connect(QGuiApplication::styleHints(), &QStyleHints::colorSchemeChanged,
@@ -103,22 +79,10 @@ SystemTheme::SystemTheme(QObject *parent) : QObject(parent) {
 
 void SystemTheme::refresh() {
     setDarkMode(detectDarkMode());
-    setTextScale(detectTextScale());
 }
 
 void SystemTheme::handlePortalSettingChanged(const QString &nameSpace, const QString &key,
                                              const QDBusVariant &value) {
-    if (key == QStringLiteral("text-scaling-factor")) {
-        if (nameSpace != QStringLiteral("org.gnome.desktop.interface"))
-            return;
-
-        bool known = false;
-        const qreal scale = sanitizedTextScale(value.variant(), &known);
-        if (known)
-            setTextScale(scale);
-        return;
-    }
-
     if (key != QStringLiteral("color-scheme"))
         return;
 
@@ -126,8 +90,6 @@ void SystemTheme::handlePortalSettingChanged(const QString &nameSpace, const QSt
     bool dark = false;
     if (nameSpace == QStringLiteral("org.freedesktop.appearance"))
         dark = colorSchemeIsDark(value.variant(), &known);
-    else if (nameSpace == QStringLiteral("org.gnome.desktop.interface"))
-        dark = gsettingsSchemeIsDark(value.variant(), &known);
     else
         return;
 
@@ -160,16 +122,6 @@ bool SystemTheme::portalDarkMode(bool *known) const {
         return false;
 
     return colorSchemeIsDark(scheme, known);
-}
-
-qreal SystemTheme::detectTextScale() const {
-    const QVariant factor = portalSetting(QStringLiteral("org.gnome.desktop.interface"),
-                                          QStringLiteral("text-scaling-factor"));
-    if (!factor.isValid())
-        return 1.0;
-
-    bool known = false;
-    return sanitizedTextScale(factor, &known);
 }
 
 bool SystemTheme::qtDarkMode(bool *known) const {

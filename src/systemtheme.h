@@ -2,6 +2,8 @@
 
 #include <QObject>
 
+#include "omarchytextscale.h"
+
 class QDBusVariant;
 
 class SystemTheme : public QObject {
@@ -29,9 +31,9 @@ private:
     bool portalDarkMode(bool *known) const;
     bool qtDarkMode(bool *known) const;
     void setDarkMode(bool darkMode);
-    qreal detectTextScale() const;
     void setTextScale(qreal textScale);
 
     bool m_darkMode = true;
     qreal m_textScale = 1.0;
+    OmarchyTextScale m_omarchyTextScale;
 };

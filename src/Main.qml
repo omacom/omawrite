@@ -23,8 +23,8 @@ ApplicationWindow {
     // The theme's shade for panels, which the search bar, font picker and
     // tooltips sit on.
     readonly property color panelColor: backend.themePanelBackground
-    // The desktop's text size knob (GNOME's text-scaling-factor, which
-    // `omarchy display text size` drives) anchored so its 12px default leaves
+    // Omarchy's text size setting (`omarchy display text size`), anchored so
+    // its 12px default leaves
     // the app at the sizes it was designed around, times the user's own
     // text size set with Ctrl+= / Ctrl+- / Ctrl+wheel.
     readonly property real textScale: backend.textScale

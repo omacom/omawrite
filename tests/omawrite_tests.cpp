@@ -17,6 +17,9 @@
 #include <QQuickItem>
 #include <QQuickTextDocument>
 #include <QStandardPaths>
+#include <QDir>
+#include <QFile>
+#include <QTemporaryDir>
 #include <QClipboard>
 #include <QMimeData>
 #include <private/qguiapplication_p.h>
@@ -25,6 +28,7 @@
 
 #include "backend.h"
 #include "markdownhighlighter.h"
+#include "omarchytextscale.h"
 #include "portalfilepicker.h"
 #include "translator.h"
 
@@ -3625,6 +3629,56 @@ private slots:
         backend.resetTextSize();
         QCOMPARE(backend.textScale(), 1.5);
         QCOMPARE(Backend().textScale(), 1.0);
+    }
+
+    void followsOmarchyTextSizeFromFileAndPreservesZoom() {
+        QSettings settings;
+        const QString zoomKey = QStringLiteral("text/zoom");
+        const bool hadZoom = settings.contains(zoomKey);
+        const QVariant previousZoom = settings.value(zoomKey);
+        settings.setValue(zoomKey, 1.0);
+        auto restoreZoom = qScopeGuard([&] {
+            if (hadZoom)
+                settings.setValue(zoomKey, previousZoom);
+            else
+                settings.remove(zoomKey);
+        });
+
+        QTemporaryDir config;
+        QVERIFY(config.isValid());
+        const QString settingsDirectory = config.filePath(QStringLiteral("config/omarchy"));
+        OmarchyTextScale textScale(settingsDirectory);
+        QCOMPARE(textScale.scale(), 1.0);
+
+        Backend backend;
+        backend.increaseTextSize();
+        QCOMPARE(backend.textScale(), 1.1);
+        connect(&textScale, &OmarchyTextScale::changed, &backend,
+                [&backend, &textScale] { backend.setDesktopTextScale(textScale.scale()); });
+        backend.setDesktopTextScale(textScale.scale());
+
+        auto writeSettings = [&settingsDirectory](const QByteArray &contents) {
+            if (!QDir().mkpath(settingsDirectory))
+                return false;
+            QFile file(settingsDirectory + QStringLiteral("/shell.toml"));
+            if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text))
+                return false;
+            const bool written = file.write(contents) == contents.size();
+            file.close();
+            return written;
+        };
+
+        QVERIFY(writeSettings("[font]\nbase-size = 18\n"));
+        QTRY_COMPARE_WITH_TIMEOUT(textScale.scale(), 1.5, 2000);
+        QCOMPARE(backend.textScale(), 1.5 * 1.1);
+
+        QVERIFY(writeSettings("[font]\nbase-size = 15\n"));
+        QTRY_COMPARE_WITH_TIMEOUT(textScale.scale(), 1.25, 2000);
+        QCOMPARE(backend.textScale(), 1.25 * 1.1);
+
+        QVERIFY(writeSettings("[font]\nbase-size = 9\n"));
+        QTRY_COMPARE_WITH_TIMEOUT(textScale.scale(), 0.75, 2000);
+        QCOMPARE(backend.textScale(), 0.75 * 1.1);
     }
 
     void banksTouchpadScrollBeforeChangingTextSize() {
