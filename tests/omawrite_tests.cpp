@@ -19,6 +19,7 @@
 #include <QStandardPaths>
 #include <QClipboard>
 #include <QMimeData>
+#include <QStyleHints>
 #include <private/qguiapplication_p.h>
 #include <qpa/qplatformtheme.h>
 #include "cli.h"
@@ -654,6 +655,66 @@ private slots:
         QCOMPARE(editor->property("text").toString(), QStringLiteral("Short\n"));
         QCOMPARE(document->firstBlock().blockFormat().lineHeight(), qreal(140));
         QVERIFY(!document->isUndoAvailable());
+    }
+
+    void blinksTheCaretWhileFocused() {
+        const QString mainQmlPath = QFINDTESTDATA("../src/Main.qml");
+        QVERIFY(!mainQmlPath.isEmpty());
+
+        Backend backend;
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty(QStringLiteral("backend"), &backend);
+        QQmlComponent component(&engine, QUrl::fromLocalFile(mainQmlPath));
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        QScopedPointer<QObject> object(component.create());
+        auto *window = qobject_cast<QQuickWindow *>(object.data());
+        QVERIFY(window);
+        window->show();
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        auto *editor = window->findChild<QQuickItem *>(QStringLiteral("sourceEditor"));
+        QVERIFY(editor);
+        auto *caret = editor->findChild<QQuickItem *>(QStringLiteral("editorCursor"));
+        QVERIFY(caret);
+
+        const int flashTime = QGuiApplication::styleHints()->cursorFlashTime();
+        QVERIFY(flashTime > 0);
+        QMetaObject::invokeMethod(editor, "forceActiveFocus");
+        QTRY_VERIFY(editor->property("cursorVisible").toBool());
+        QCOMPARE(caret->opacity(), qreal(1));
+
+        // Focused, it goes dark within a half period and comes back.
+        QTRY_COMPARE_WITH_TIMEOUT(caret->opacity(), qreal(0), flashTime);
+        QTRY_COMPARE_WITH_TIMEOUT(caret->opacity(), qreal(1), flashTime);
+
+        // Typing shows it at once, so it is never dark where you are writing.
+        QTRY_COMPARE_WITH_TIMEOUT(caret->opacity(), qreal(0), flashTime);
+        QTest::keyClick(window, Qt::Key_A);
+        QCOMPARE(caret->opacity(), qreal(1));
+
+        // Unfocused, it stops blinking and is left lit.
+        editor->setFocus(false);
+        QTRY_VERIFY(!editor->property("cursorVisible").toBool());
+        QCOMPARE(caret->opacity(), qreal(1));
+        QTest::qWait(flashTime);
+        QCOMPARE(caret->opacity(), qreal(1));
+
+        // Moving the caret from code while unfocused does not start it again.
+        editor->setProperty("cursorPosition", 0);
+        QTest::qWait(flashTime);
+        QCOMPARE(caret->opacity(), qreal(1));
+
+        // With blinking turned off, a focused caret stays lit as it moves.
+        QStyleHints *hints = QGuiApplication::styleHints();
+        hints->setCursorFlashTime(0);
+        auto restoreFlashTime = qScopeGuard([&] { hints->setCursorFlashTime(flashTime); });
+        QMetaObject::invokeMethod(editor, "forceActiveFocus");
+        QTRY_VERIFY(editor->property("cursorVisible").toBool());
+        QTest::keyClick(window, Qt::Key_B);
+        QTest::keyClick(window, Qt::Key_Left);
+        for (int i = 0; i < 10; ++i) {
+            QTest::qWait(20);
+            QCOMPARE(caret->opacity(), qreal(1));
+        }
     }
 
     void searchFollowsEditsWithoutTakingTheCaret() {
