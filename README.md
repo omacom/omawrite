@@ -52,6 +52,19 @@ Omawrite at the size it is designed around; larger and smaller sizes scale from 
 
 Omawrite speaks the language picked under Omarchy's Setup > Language and switches with it, without a restart. Right-to-left languages mirror the window. The translations live in `src/i18n/`, one JSON file per language keyed by the English text, and `src/i18n/en.json` lists every string to translate.
 
+### Mouse-wheel scrolling
+
+Add this to `~/.config/Omacom/omawrite.conf` and reopen Omawrite.
+
+```ini
+[scroll]
+mouseWheelMultiplier=2.0
+```
+
+The multiplier scales the distance per wheel notch. It defaults to `1.0`
+and accepts positive finite numbers. Touchpad scrolling and Ctrl+wheel
+zoom retain their usual behavior.
+
 ## Requirements
 
 - Qt 6: `qt6-base` and `qt6-declarative` (which includes Qt Quick Controls)

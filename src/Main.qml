@@ -480,7 +480,7 @@ ApplicationWindow {
             // animation gets shorter as the outstanding distance grows, and a
             // notch landing mid-animation carries the current velocity into
             // the new curve, so sustained spinning keeps picking up speed.
-            readonly property real wheelStep: win.scaledSize(120)
+            readonly property real wheelStep: win.scaledSize(120) * backend.mouseWheelMultiplier
 
             FrameAnimation {
                 id: wheelScroll
