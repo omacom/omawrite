@@ -2474,6 +2474,52 @@ private slots:
         QCOMPARE(step(QStringLiteral("😀\nb"), 3, -1), 2);
     }
 
+    void footerVisibility_data() {
+        QTest::addColumn<QVariant>("setting");
+        QTest::addColumn<bool>("shown");
+        QTest::newRow("default") << QVariant() << true;
+        QTest::newRow("hidden") << QVariant(false) << false;
+        QTest::newRow("visible") << QVariant(true) << true;
+    }
+
+    void footerVisibility() {
+        QFETCH(QVariant, setting);
+        QFETCH(bool, shown);
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath(QStringLiteral("notes.md"));
+        writeFile(path, "A note");
+
+        const QString key = QStringLiteral("editor/showFooter");
+        if (setting.isValid())
+            QSettings().setValue(key, setting);
+        Backend backend;
+        QSettings().remove(key);
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty(QStringLiteral("backend"), &backend);
+        QQmlComponent component(&engine, QUrl::fromLocalFile(QFINDTESTDATA("../src/Main.qml")));
+        QScopedPointer<QObject> window(component.create());
+        QVERIFY2(window, qPrintable(component.errorString()));
+
+        backend.open(QUrl::fromLocalFile(path));
+        for (const char *name : {"saveButton", "openButton", "fontButton", "wordCount"}) {
+            auto *item = window->findChild<QQuickItem *>(QLatin1String(name));
+            QVERIFY(item);
+            QCOMPARE(item->isVisible(), shown);
+        }
+
+        auto *message = window->findChild<QQuickItem *>(QStringLiteral("footerMessage"));
+        auto *scroll = window->findChild<QQuickItem *>(QStringLiteral("editorScroll"));
+        QVERIFY(message && scroll);
+        QCOMPARE(message->isVisible(), shown);
+        const qreal height = scroll->height();
+        backend.open(QUrl());
+        QVERIFY(message->isVisible());
+        QCOMPARE(scroll->height(), height);
+        backend.open(QUrl::fromLocalFile(path));
+        QCOMPARE(message->isVisible(), shown);
+    }
+
     void savesAndOpensFromFooterButtons() {
         const QString mainQmlPath = QFINDTESTDATA("../src/Main.qml");
         QVERIFY(!mainQmlPath.isEmpty());

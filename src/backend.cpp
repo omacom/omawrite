@@ -56,6 +56,7 @@ const QString textZoomSetting = QStringLiteral("text/zoom");
 constexpr qreal textZoomSteps[] = {0.5, 0.67, 0.75, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0};
 constexpr int textZoomStepCount = int(std::size(textZoomSteps));
 
+const QString showFooterSetting = QStringLiteral("editor/showFooter");
 const QString editorFontSetting = QStringLiteral("editor/font");
 
 // Noto ships a separate family per script, which buries every other font in
@@ -189,6 +190,7 @@ Backend::Backend(QObject *parent) : QObject(parent) {
                                                    textZoomSteps[textZoomStepCount - 1])
                                           : 1.0;
 
+    m_showFooter = QSettings().value(showFooterSetting, true).toBool();
     const QString savedFont = QSettings().value(editorFontSetting).toString();
     m_editorFont = !savedFont.isEmpty() && QFontDatabase::hasFamily(savedFont)
         ? savedFont
@@ -413,7 +415,7 @@ void Backend::open(const QUrl &url) {
     watchCurrentFile();
     setModified(false);
     if (decoded.savesUnchanged) {
-        setStatus(tr("Opened %1").arg(fileName()));
+        setFooterStatus(tr("Opened %1").arg(fileName()));
     } else {
         // Saving writes UTF-8 with plain line endings, which would change
         // bytes this file holds. Leave that to an explicit save.
@@ -476,7 +478,7 @@ void Backend::openOrStartFile(const QUrl &requestedUrl) {
     setFileUrl(url);
     watchCurrentFile();
     setModified(false);
-    setStatus(tr("New file %1").arg(fileName()));
+    setFooterStatus(tr("New file %1").arg(fileName()));
 }
 
 void Backend::reloadFromDisk() {
@@ -501,7 +503,7 @@ void Backend::keepExternalVersion() {
     scheduleRecovery();
     scheduleAutoSave();
     watchCurrentFile();
-    setStatus(tr("Kept your version"));
+    setFooterStatus(tr("Kept your version"));
 }
 
 QFont Backend::printFont(const QFont &editorFont, qreal screenDpi) {
@@ -562,7 +564,7 @@ void Backend::copyAsHtml() {
     mimeData->setHtml(html);
     mimeData->setText(rendered.toPlainText());
     QGuiApplication::clipboard()->setMimeData(mimeData);
-    setStatus(tr("Copied as HTML."));
+    setFooterStatus(tr("Copied as HTML."));
 }
 
 QString Backend::clipboardUrl() const {
@@ -622,7 +624,7 @@ bool Backend::editorTextChanged() {
         setModified(false);
         clearRecovery();
         if (m_hasKnownFileContents)
-            setStatus(tr("Saved %1").arg(fileName()));
+            setFooterStatus(tr("Saved %1").arg(fileName()));
         else
             setStatus(QString());
     } else {
@@ -956,6 +958,11 @@ void Backend::setModified(bool modified) {
     emit modifiedChanged();
 }
 
+// Hide routine confirmations with the footer, but keep errors and warnings visible.
+void Backend::setFooterStatus(const QString &status) {
+    setStatus(m_showFooter ? status : QString());
+}
+
 void Backend::setStatus(const QString &status) {
     if (m_status == status)
         return;
@@ -1007,7 +1014,7 @@ void Backend::saveTo(const QUrl &url) {
     QSettings().setValue(lastSaveDirectorySetting,
                          QFileInfo(url.toLocalFile()).absolutePath());
     setModified(false);
-    setStatus(tr("Saved %1").arg(fileName()));
+    setFooterStatus(tr("Saved %1").arg(fileName()));
     clearRecovery();
     emit saveSucceeded();
 }

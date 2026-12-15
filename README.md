@@ -44,6 +44,11 @@ is never auto-saved over its file — save it to keep it.
 The font button in the footer picks the writing font from any installed text font,
 and Omawrite remembers the choice. IBM Plex Mono is the default.
 
+To hide the footer buttons and word count, set `showFooter=false` under `[editor]`
+in `~/.config/Omacom/omawrite.conf` and reopen Omawrite. Errors and warnings still
+appear. Remove the setting or set it to `true` to restore the footer, including
+the font picker.
+
 Text follows the desktop text size — `omarchy display text size`, or GNOME's
 `text-scaling-factor` — and re-flows without a restart. The default of 12px leaves
 Omawrite at the size it is designed around; larger and smaller sizes scale from there.
