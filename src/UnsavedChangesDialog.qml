@@ -70,7 +70,7 @@ Dialog {
         Label {
             text: qsTr("Unsaved changes")
             color: root.strongTextColor
-            font.family: "IBM Plex Mono"
+            font.family: Qt.application.font.family
             font.pixelSize: Math.round(16 * root.textScale)
             font.bold: true
         }
@@ -80,7 +80,7 @@ Dialog {
             text: qsTr("Save changes to %1 first?").arg(root.fileName)
             color: root.textColor
             wrapMode: Text.Wrap
-            font.family: "IBM Plex Mono"
+            font.family: Qt.application.font.family
             font.pixelSize: Math.round(13 * root.textScale)
         }
     }

@@ -9,6 +9,7 @@
 #include <QFileInfo>
 #include <QFont>
 #include <QFontDatabase>
+#include <QFontInfo>
 #include <QGuiApplication>
 #include <QMimeData>
 #include <QProcess>
@@ -858,7 +859,7 @@ void Backend::saveWindowGeometry(int x, int y, int width, int height, bool maxim
 }
 
 QString Backend::defaultEditorFont() {
-    return QStringLiteral("IBM Plex Mono");
+    return QFontInfo(QFont(QStringLiteral("monospace"))).family();
 }
 
 void Backend::setEditorFont(const QString &family) {

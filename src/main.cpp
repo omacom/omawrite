@@ -1,5 +1,6 @@
 #include <QFont>
 #include <QFontDatabase>
+#include <QFontInfo>
 #include <QApplication>
 #include <QIcon>
 #include <QQmlApplicationEngine>
@@ -21,6 +22,9 @@ int main(int argc, char *argv[]) {
     if (const std::optional<int> exitCode = Cli::handleArguments(argc, argv))
         return *exitCode;
 
+    // Omawrite reads its own Omarchy theme palette and does not need the GTK
+    // platform theme exported by the desktop session.
+    qputenv("QT_QPA_PLATFORMTHEME", "generic");
     QApplication app(argc, argv);
     app.setApplicationName(QStringLiteral("omawrite"));
     app.setDesktopFileName(QStringLiteral("omawrite"));
@@ -49,7 +53,7 @@ int main(int argc, char *argv[]) {
 
     // Carry the text scale into the default font, so the chrome that inherits
     // it (dialog titles, buttons) grows along with the writing area.
-    const QFont interfaceFont(QStringLiteral("IBM Plex Mono"));
+    const QFont interfaceFont(QFontInfo(QFont(QStringLiteral("monospace"))).family());
     const qreal basePointSize = interfaceFont.pointSizeF() > 0
         ? interfaceFont.pointSizeF()
         : app.font().pointSizeF();
