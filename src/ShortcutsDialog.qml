@@ -15,6 +15,7 @@ Dialog {
     property real textScale: 1
     property int containerWidth: 1280
     property int containerHeight: 820
+    readonly property var toggleSequences: ["Ctrl+?", "Ctrl+/", "F1"]
     readonly property var shortcuts: [
         { key: "Ctrl+S", desc: qsTr("Save") },
         { key: "Ctrl+Shift+S", desc: qsTr("Save As") },
@@ -55,6 +56,14 @@ Dialog {
     padding: 24
 
     onOpened: closeButton.forceActiveFocus()
+
+    // Modal popups block window-level shortcuts, so the dialog handles its own
+    // toggle keys to close itself.
+    Shortcut {
+        sequences: root.toggleSequences
+        enabled: root.visible
+        onActivated: root.close()
+    }
 
     Overlay.modal: Rectangle {
         color: Qt.rgba(root.pageColor.r, root.pageColor.g, root.pageColor.b, 0.8)
