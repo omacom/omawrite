@@ -2719,6 +2719,50 @@ private slots:
         QCOMPARE(editor->property("cursorPosition").toInt(), 0);
     }
 
+    void scrollsAWholeStepPerWheelNotch() {
+        const QString mainQmlPath = QFINDTESTDATA("../src/Main.qml");
+        QVERIFY(!mainQmlPath.isEmpty());
+
+        Backend backend;
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty(QStringLiteral("backend"), &backend);
+        QQmlComponent component(&engine, QUrl::fromLocalFile(mainQmlPath));
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        QScopedPointer<QObject> object(component.create());
+        QVERIFY2(object, qPrintable(component.errorString()));
+        auto *window = qobject_cast<QQuickWindow *>(object.data());
+        QVERIFY(window);
+        window->show();
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+
+        QObject *editor = window->findChild<QObject *>(QStringLiteral("sourceEditor"));
+        auto *scroll = window->findChild<QQuickItem *>(QStringLiteral("editorScroll"));
+        QVERIFY(editor);
+        QVERIFY(scroll);
+        QStringList lines;
+        for (int i = 0; i < 300; ++i)
+            lines << QStringLiteral("line %1").arg(i);
+        editor->setProperty("text", lines.join(QLatin1Char('\n')));
+
+        const auto scrolled = [&](QPoint pixels, QPoint angle, Qt::ScrollPhase phase) {
+            scroll->setProperty("contentY", 0);
+            const QPointF at = scroll->mapToScene(QPointF(scroll->width() / 2, scroll->height() / 2));
+            QWheelEvent wheel(at, window->mapToGlobal(at), pixels, angle, Qt::NoButton, {}, phase, false);
+            QGuiApplication::sendEvent(window, &wheel);
+            QTest::qWait(400);
+            return scroll->property("contentY").toReal();
+        };
+
+        // A wheel notch with only an angle scrolls a few lines.
+        const qreal notch = scrolled(QPoint(), QPoint(0, -120), Qt::NoScrollPhase);
+        QVERIFY(notch > 50);
+        // Hyprland gives a notch a few pixels besides its angle, but no phase:
+        // still a whole notch, not 15 pixels.
+        QCOMPARE(scrolled(QPoint(0, -15), QPoint(0, -120), Qt::NoScrollPhase), notch);
+        // Fingers on a touchpad scroll in phases and move by their pixels.
+        QCOMPARE(scrolled(QPoint(0, -15), QPoint(0, -120), Qt::ScrollUpdate), 15.0);
+    }
+
     void breaksLinesOnReturn() {
         const QString mainQmlPath = QFINDTESTDATA("../src/Main.qml");
         QVERIFY(!mainQmlPath.isEmpty());
@@ -3597,23 +3641,31 @@ private slots:
         QObject *scroll = window->findChild<QObject *>(QStringLiteral("editorScroll"));
         QVERIFY(scroll);
 
-        const auto scrollBy = [scroll](int angle, int pixels) {
+        const auto scrollBy = [scroll](int angle, int pixels, Qt::ScrollPhase phase) {
             const QVariant wheel = QVariantMap{
                 {QStringLiteral("angleDelta"), QVariantMap{{QStringLiteral("y"), angle}}},
-                {QStringLiteral("pixelDelta"), QVariantMap{{QStringLiteral("y"), pixels}}}};
+                {QStringLiteral("pixelDelta"), QVariantMap{{QStringLiteral("y"), pixels}}},
+                {QStringLiteral("phase"), int(phase)}};
             QVERIFY(QMetaObject::invokeMethod(scroll, "zoomByWheel", Q_ARG(QVariant, wheel)));
         };
 
         // A touchpad trickles in pixels: a nudge is not a whole step yet. Its
         // events carry a synthesized angleDelta as well, as Wayland sends them.
-        scrollBy(240, 20);
-        scrollBy(240, 20);
+        scrollBy(240, 20, Qt::ScrollUpdate);
+        scrollBy(240, 20, Qt::ScrollUpdate);
         QCOMPARE(backend.textScale(), 1.0);
-        scrollBy(240, 20);
+        scrollBy(240, 20, Qt::ScrollUpdate);
         QCOMPARE(backend.textScale(), 1.1);
 
         // A wheel notch is one step, and reversing drops the banked remainder.
-        scrollBy(-120, 0);
+        scrollBy(-120, 0, Qt::NoScrollPhase);
+        QCOMPARE(backend.textScale(), 1.0);
+
+        // Hyprland gives a wheel notch a few pixels besides its angle, but no
+        // phase: still one whole step, not a touchpad's trickle.
+        scrollBy(120, 15, Qt::NoScrollPhase);
+        QCOMPARE(backend.textScale(), 1.1);
+        scrollBy(-120, -15, Qt::NoScrollPhase);
         QCOMPARE(backend.textScale(), 1.0);
 
         backend.resetTextSize();

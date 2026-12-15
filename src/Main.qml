@@ -564,9 +564,10 @@ ApplicationWindow {
                 // Wayland compositors route every pointer's scroll through
                 // one seat device that Qt classifies as a touchpad, so the
                 // device type cannot tell a mouse wheel from two-finger
-                // scrolling. Distinguish by event shape instead: discrete
-                // wheel notches arrive with only angleDelta set, while
-                // finger scrolling carries pixel-precise pixelDelta.
+                // scrolling. Nor can pixelDelta alone: Hyprland sends a wheel
+                // notch with a pixelDelta too (15px next to 120 of
+                // angleDelta). Finger scrolling comes in phases (begin,
+                // update, end), while a wheel notch has none.
                 acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
                 onWheel: function(wheel) {
                     if (wheel.modifiers & Qt.ControlModifier) {
@@ -576,7 +577,7 @@ ApplicationWindow {
                     }
 
                     scrollLinger.restart();
-                    if (wheel.pixelDelta.y !== 0)
+                    if (editorFlick.isFingerScroll(wheel))
                         editorFlick.scrollTo(editorFlick.clampContentY(editorFlick.contentY - wheel.pixelDelta.y));
                     else
                         editorFlick.scrollByWheel(wheel);
@@ -592,10 +593,16 @@ ApplicationWindow {
             // so bank the fractions and step once a whole one is scrolled.
             property real zoomNotches: 0
 
+            // Fingers on a touchpad move by their pixels; a wheel notch by its
+            // angle, even when the compositor gives it a pixelDelta as well.
+            function isFingerScroll(wheel) {
+                return wheel.pixelDelta.y !== 0 && wheel.phase !== Qt.NoScrollPhase;
+            }
+
             function zoomByWheel(wheel) {
-                // Finger scrolling synthesizes an angleDelta too, so pixelDelta
-                // is the one to test first, as in onWheel.
-                var notches = wheel.pixelDelta.y !== 0
+                // Finger scrolling synthesizes an angleDelta too, so it is the
+                // one to test first, as in onWheel.
+                var notches = isFingerScroll(wheel)
                     ? wheel.pixelDelta.y / 50
                     : wheel.angleDelta.y / 120;
                 if (zoomNotches * notches < 0)
