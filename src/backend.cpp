@@ -58,6 +58,12 @@ constexpr int textZoomStepCount = int(std::size(textZoomSteps));
 
 const QString editorFontSetting = QStringLiteral("editor/font");
 
+// Screen wrap, in average character widths. The first is the default.
+// Zero keeps ten characters of margin on each side. A narrow window still
+// wraps sooner, and any other stored value falls back.
+constexpr int columnChoices[] = {65, 72, 80, 0};
+const QString editorColumnsSetting = QStringLiteral("editor/columns");
+
 // Noto ships a separate family per script, which buries every other font in
 // the picker. Offer only the core Latin families; the rest still serve as
 // fallbacks for whatever scripts a document contains.
@@ -77,6 +83,13 @@ const QRegularExpression symbolFontName(
     QRegularExpression::CaseInsensitiveOption);
 
 namespace {
+
+bool isColumnChoice(int columns) {
+    for (int choice : columnChoices)
+        if (choice == columns)
+            return true;
+    return false;
+}
 
 // A shade of `from` carried part of the way towards `to`.
 QColor blend(const QColor &from, const QColor &to, qreal amount) {
@@ -193,6 +206,13 @@ Backend::Backend(QObject *parent) : QObject(parent) {
     m_editorFont = !savedFont.isEmpty() && QFontDatabase::hasFamily(savedFont)
         ? savedFont
         : defaultEditorFont();
+
+    // A truncated settings file reads back empty, which would not be a choice.
+    bool columnsOk = false;
+    const int storedColumns = QSettings().value(editorColumnsSetting, defaultEditorColumns()).toInt(&columnsOk);
+    m_editorColumns = columnsOk && isColumnChoice(storedColumns)
+        ? storedColumns
+        : defaultEditorColumns();
 
     const QString stateDirectory = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
     QDir().mkpath(stateDirectory);
@@ -859,6 +879,26 @@ void Backend::saveWindowGeometry(int x, int y, int width, int height, bool maxim
 
 QString Backend::defaultEditorFont() {
     return QStringLiteral("IBM Plex Mono");
+}
+
+int Backend::defaultEditorColumns() {
+    return columnChoices[0];
+}
+
+QStringList Backend::editorColumnChoices() const {
+    QStringList choices;
+    for (int choice : columnChoices)
+        choices << QString::number(choice);
+    return choices;
+}
+
+void Backend::setEditorColumns(int columns) {
+    if (!isColumnChoice(columns) || columns == m_editorColumns)
+        return;
+
+    m_editorColumns = columns;
+    QSettings().setValue(editorColumnsSetting, columns);
+    emit editorColumnsChanged();
 }
 
 void Backend::setEditorFont(const QString &family) {

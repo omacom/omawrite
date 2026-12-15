@@ -36,6 +36,8 @@ class Backend : public QObject {
     Q_PROPERTY(QString themePanelBackground READ themePanelBackground NOTIFY themeColorsChanged)
     Q_PROPERTY(QString editorFont READ editorFont WRITE setEditorFont NOTIFY editorFontChanged)
     Q_PROPERTY(QStringList availableFonts READ availableFonts CONSTANT)
+    Q_PROPERTY(int editorColumns READ editorColumns WRITE setEditorColumns NOTIFY editorColumnsChanged)
+    Q_PROPERTY(QStringList editorColumnChoices READ editorColumnChoices CONSTANT)
 
 public:
     explicit Backend(QObject *parent = nullptr);
@@ -65,6 +67,11 @@ public:
     void setEditorFont(const QString &family);
     QStringList availableFonts() const;
     static QString defaultEditorFont();
+    int editorColumns() const { return m_editorColumns; }
+    void setEditorColumns(int columns);
+    // Decimal strings, so QML can walk them the way it walks the font list.
+    QStringList editorColumnChoices() const;
+    static int defaultEditorColumns();
     static QStringList selectableFontFamilies(const QStringList &families);
     static int countWords(const QString &text);
     static QString normalizedLinkUrl(const QString &clipboardText);
@@ -123,6 +130,7 @@ signals:
     void textScaleChanged();
     void themeColorsChanged();
     void editorFontChanged();
+    void editorColumnsChanged();
     void saveFailed();
     void openDialogRequested();
     void saveDialogRequested(const QUrl &suggestedUrl);
@@ -207,6 +215,7 @@ private:
     QString m_themePanelBackground;
     QString m_themeSelectionForeground;
     QString m_editorFont;
+    int m_editorColumns = 65;
     QFileSystemWatcher m_themeWatcher;
     QTimer m_themeReloadTimer;
 };

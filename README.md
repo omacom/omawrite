@@ -44,6 +44,10 @@ is never auto-saved over its file — save it to keep it.
 The font button in the footer picks the writing font from any installed text font,
 and Omawrite remembers the choice. IBM Plex Mono is the default.
 
+The number beside the font button sets the line length. The choices are 65, 72,
+and 80 characters, or ↔ for the widest column, ten characters in from each side.
+Omawrite remembers the choice. A narrow window still wraps sooner.
+
 Text follows the desktop text size — `omarchy display text size`, or GNOME's
 `text-scaling-factor` — and re-flows without a restart. The default of 12px leaves
 Omawrite at the size it is designed around; larger and smaller sizes scale from there.
