@@ -576,7 +576,10 @@ ApplicationWindow {
                     }
 
                     scrollLinger.restart();
-                    if (wheel.pixelDelta.y !== 0)
+                    // Only finger scrolling carries a scroll phase; a mouse
+                    // notch may still report a small pixelDelta on Wayland,
+                    // which would move one notch by a few pixels.
+                    if (wheel.phase !== Qt.NoScrollPhase && wheel.pixelDelta.y !== 0)
                         editorFlick.scrollTo(editorFlick.clampContentY(editorFlick.contentY - wheel.pixelDelta.y));
                     else
                         editorFlick.scrollByWheel(wheel);
