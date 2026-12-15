@@ -8,6 +8,7 @@ Item {
     property string iconName
     property color iconColor: "#666666"
     property string tooltip
+    property string label: tooltip  // its name for screen readers, kept while the tooltip is hidden
     property color tooltipColor: "#22221f"
     property color tooltipTextColor: "#d0d0d0"
     // The icons are drawn on a 16-pixel grid and scaled to this size.
@@ -33,6 +34,11 @@ Item {
             color: control.tooltipTextColor
         }
     }
+
+    // Screen readers and agents find the icon by its label and press it without a pointer.
+    Accessible.role: Accessible.Button
+    Accessible.name: label
+    Accessible.onPressAction: control.clicked()
 
     Canvas {
         id: iconCanvas
