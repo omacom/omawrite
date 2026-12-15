@@ -837,13 +837,16 @@ bool Backend::insideFence(int position) const {
 
 QVariantMap Backend::windowGeometry() const {
     QSettings settings;
+    const int x = settings.value(QStringLiteral("window/x"), -1).toInt();
+    const int y = settings.value(QStringLiteral("window/y"), -1).toInt();
     const int width = settings.value(QStringLiteral("window/width"), 1280).toInt();
     const int height = settings.value(QStringLiteral("window/height"), 820).toInt();
-    return {{QStringLiteral("x"), settings.value(QStringLiteral("window/x"), -1)},
-            {QStringLiteral("y"), settings.value(QStringLiteral("window/y"), -1)},
+    const bool maximized = settings.value(QStringLiteral("window/maximized"), false).toBool();
+    return {{QStringLiteral("x"), x},
+            {QStringLiteral("y"), y},
             {QStringLiteral("width"), width > 0 ? width : 1280},
             {QStringLiteral("height"), height > 0 ? height : 820},
-            {QStringLiteral("maximized"), settings.value(QStringLiteral("window/maximized"), false)}};
+            {QStringLiteral("maximized"), maximized}};
 }
 
 void Backend::saveWindowGeometry(int x, int y, int width, int height, bool maximized) {
