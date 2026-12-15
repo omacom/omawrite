@@ -2487,8 +2487,6 @@ private slots:
         QVERIFY2(window, qPrintable(component.errorString()));
 
         QVERIFY(window->findChild<QObject *>(QStringLiteral("sourceEditor")));
-        QVERIFY(!window->findChild<QObject *>(QStringLiteral("renderedPreview")));
-        QVERIFY(!window->findChild<QObject *>(QStringLiteral("modeToggle")));
 
         QObject *saveButton = window->findChild<QObject *>(QStringLiteral("saveButton"));
         QObject *openButton = window->findChild<QObject *>(QStringLiteral("openButton"));
@@ -2502,6 +2500,90 @@ private slots:
         QSignalSpy openDialogSpy(&backend, &Backend::openDialogRequested);
         QVERIFY(QMetaObject::invokeMethod(openButton, "clicked"));
         QCOMPARE(openDialogSpy.count(), 1);
+    }
+
+    void previewButtonShowsRenderedMarkdownReadOnly() {
+        const QString mainQmlPath = QFINDTESTDATA("../src/Main.qml");
+        QVERIFY(!mainQmlPath.isEmpty());
+
+        Backend backend;
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty(QStringLiteral("backend"), &backend);
+        QQmlComponent component(&engine, QUrl::fromLocalFile(mainQmlPath));
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        QScopedPointer<QObject> window(component.create());
+        QVERIFY2(window, qPrintable(component.errorString()));
+
+        auto *editor = window->findChild<QQuickItem *>(QStringLiteral("sourceEditor"));
+        auto *preview = window->findChild<QQuickItem *>(QStringLiteral("markdownPreview"));
+        QObject *button = window->findChild<QObject *>(QStringLiteral("previewButton"));
+        QVERIFY(editor);
+        QVERIFY(preview);
+        QVERIFY(button);
+        QVERIFY(preview->property("readOnly").toBool());
+        QVERIFY(!preview->isVisible());
+
+        const QString source = QStringLiteral("# Title\n\nSome **bold** text.\n");
+        QVERIFY(QMetaObject::invokeMethod(editor, "insert", Q_ARG(int, 0), Q_ARG(QString, source)));
+
+        QVERIFY(QMetaObject::invokeMethod(button, "clicked"));
+        QVERIFY(window->property("previewOpen").toBool());
+        QVERIFY(preview->isVisible());
+        QVERIFY(!editor->isVisible());
+        QCOMPARE(preview->property("textFormat").toInt(), 3); // TextEdit.MarkdownText
+        // Rendered: what shows is the text without its markup.
+        QString shown;
+        QVERIFY(QMetaObject::invokeMethod(preview, "getText", Q_RETURN_ARG(QString, shown),
+                                          Q_ARG(int, 0),
+                                          Q_ARG(int, preview->property("length").toInt())));
+        QVERIFY2(shown.contains(QStringLiteral("Some bold text.")), qPrintable(shown));
+        QVERIFY(!shown.contains(QLatin1Char('#')));
+        QVERIFY(!shown.contains(QStringLiteral("**")));
+
+        QVERIFY(QMetaObject::invokeMethod(button, "clicked"));
+        QVERIFY(!window->property("previewOpen").toBool());
+        QVERIFY(!preview->isVisible());
+        QVERIFY(editor->isVisible());
+        QCOMPARE(backend.documentText(), source);
+    }
+
+    void leavingThePreviewStartsAFileOpenedMeanwhileAtTheTop() {
+        const QString mainQmlPath = QFINDTESTDATA("../src/Main.qml");
+        QVERIFY(!mainQmlPath.isEmpty());
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const QString path = directory.filePath(QStringLiteral("other.md"));
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write(QString(QStringLiteral("line\n\n")).repeated(300).toUtf8());
+        file.close();
+
+        Backend backend;
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty(QStringLiteral("backend"), &backend);
+        QQmlComponent component(&engine, QUrl::fromLocalFile(mainQmlPath));
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        QScopedPointer<QObject> object(component.create());
+        auto *window = qobject_cast<QQuickWindow *>(object.data());
+        QVERIFY(window);
+        window->show();
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        auto *editor = window->findChild<QQuickItem *>(QStringLiteral("sourceEditor"));
+        auto *scroll = window->findChild<QQuickItem *>(QStringLiteral("editorScroll"));
+        QVERIFY(editor);
+        QVERIFY(scroll);
+
+        QVERIFY(QMetaObject::invokeMethod(editor, "insert", Q_ARG(int, 0),
+            Q_ARG(QString, QString(QStringLiteral("text\n\n")).repeated(300))));
+        QVERIFY(QMetaObject::invokeMethod(scroll, "scrollTo", Q_ARG(QVariant, 2000)));
+        QVERIFY(scroll->property("contentY").toReal() > 0);
+
+        QVERIFY(QMetaObject::invokeMethod(window, "setPreviewOpen", Q_ARG(QVariant, true)));
+        backend.open(QUrl::fromLocalFile(path));
+        QVERIFY(QMetaObject::invokeMethod(window, "setPreviewOpen", Q_ARG(QVariant, false)));
+
+        QCOMPARE(scroll->property("contentY").toReal(), 0.0);
+        QCOMPARE(editor->property("cursorPosition").toInt(), 0);
     }
 
     void portalFilePickerOpensSavesAndClosesOnDestroy() {

@@ -85,6 +85,14 @@ Item {
                 context.lineTo(13, 13.5);
                 context.moveTo(5, 9.5);
                 context.lineTo(11, 9.5);
+            } else if (control.iconName === "preview") {
+                // An eye: the lid's two arcs and the pupil.
+                context.moveTo(1.5, 8);
+                context.quadraticCurveTo(8, 0.5, 14.5, 8);
+                context.quadraticCurveTo(8, 15.5, 1.5, 8);
+                context.closePath();
+                context.moveTo(10.25, 8);
+                context.arc(8, 8, 2.25, 0, 2 * Math.PI);
             } else {
                 context.moveTo(2.5, 13);
                 context.lineTo(2.5, 3.5);

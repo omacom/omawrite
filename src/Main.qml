@@ -47,6 +47,10 @@ ApplicationWindow {
     property bool replaceOpen: false
     property bool awaitingPendingSave: false
     property int lastWindowVisibility: Window.Windowed
+    // The preview shows the document rendered as it prints, and takes no
+    // edits; the editor keeps its own scroll position for the way back.
+    property bool previewOpen: false
+    property real editorScrollY: 0
 
     onVisibilityChanged: {
         if (visibility !== Window.Hidden && visibility !== Window.Minimized)
@@ -97,6 +101,33 @@ ApplicationWindow {
     // Every hardcoded size in the interface is expressed at text scale 1.
     function scaledSize(pixels) {
         return Math.max(1, Math.round(pixels * win.textScale));
+    }
+
+    function setPreviewOpen(open) {
+        if (open === previewOpen)
+            return;
+
+        if (open) {
+            // The preview opens about as far down the document as the editor
+            // was, so the writer reads on from where they were writing.
+            var editorRange = Math.max(1, editorFlick.contentHeight - editorFlick.height);
+            var ratio = Math.min(1, editorFlick.contentY / editorRange);
+            editorScrollY = editorFlick.contentY;
+            if (searchOpen)
+                closeSearch();
+            fontPicker.close();
+            preview.text = backend.documentText();
+            previewOpen = true;
+            editorFlick.scrollTo(editorFlick.clampContentY(
+                ratio * Math.max(0, editorFlick.contentHeight - editorFlick.height)));
+            preview.forceActiveFocus();
+        } else {
+            previewOpen = false;
+            preview.deselect();
+            preview.text = "";
+            editorFlick.scrollTo(editorFlick.clampContentY(editorScrollY));
+            editor.forceActiveFocus();
+        }
     }
 
     function toggleFullScreen() {
@@ -161,6 +192,8 @@ ApplicationWindow {
     // closed, and a search still waiting for a pause is dropped on closing,
     // so opening the bar searches again for what the field holds.
     function openSearch(withReplace) {
+        // Search highlights and replaces in the source, so it works there.
+        setPreviewOpen(false);
         searchOpen = true;
         if (withReplace)
             replaceOpen = true;
@@ -206,24 +239,28 @@ ApplicationWindow {
     Shortcut {
         sequence: "Ctrl+B"
         context: Qt.WindowShortcut
+        enabled: !win.previewOpen
         onActivated: editor.wrapSelection("**")
     }
 
     Shortcut {
         sequence: "Ctrl+I"
         context: Qt.WindowShortcut
+        enabled: !win.previewOpen
         onActivated: editor.wrapSelection("*")
     }
 
     Shortcut {
         sequence: "Ctrl+Shift+X"
         context: Qt.WindowShortcut
+        enabled: !win.previewOpen
         onActivated: editor.wrapSelection("~~")
     }
 
     Shortcut {
         sequence: "Ctrl+K"
         context: Qt.WindowShortcut
+        enabled: !win.previewOpen
         onActivated: editor.insertLink()
     }
 
@@ -270,6 +307,11 @@ ApplicationWindow {
     }
 
     Shortcut {
+        sequence: "Ctrl+E"
+        onActivated: win.setPreviewOpen(!win.previewOpen)
+    }
+
+    Shortcut {
         sequence: "Ctrl+Shift+C"
         onActivated: backend.copyAsHtml()
     }
@@ -282,12 +324,14 @@ ApplicationWindow {
     Shortcut {
         sequence: "Ctrl+Z"
         context: Qt.WindowShortcut
+        enabled: !win.previewOpen
         onActivated: editor.undo()
     }
 
     Shortcut {
         sequences: ["Ctrl+Shift+Z", "Ctrl+Y"]
         context: Qt.WindowShortcut
+        enabled: !win.previewOpen
         onActivated: editor.redo()
     }
 
@@ -328,6 +372,9 @@ ApplicationWindow {
         function onFileOpened() {
             editor.cursorPosition = 0;
             editorFlick.scrollTo(0);
+            // The position saved when the preview opened belongs to the text
+            // that was there; leaving the preview starts the new one at the top.
+            win.editorScrollY = 0;
             if (win.searchOpen) {
                 win.searchMatchIndex = -1;
                 win.updateSearch(false);
@@ -454,7 +501,9 @@ ApplicationWindow {
             anchors.bottomMargin: win.footerHeight
             clip: true
             contentWidth: width
-            contentHeight: Math.max(height, editor.y + editor.implicitHeight + 220)
+            contentHeight: Math.max(height, win.previewOpen
+                ? preview.y + preview.implicitHeight + 220
+                : editor.y + editor.implicitHeight + 220)
             boundsBehavior: Flickable.StopAtBounds
             ScrollBar.vertical: ScrollBar {
                 policy: ScrollBar.AsNeeded
@@ -656,6 +705,10 @@ ApplicationWindow {
             // Keep the editing caret within the viewport so writing past the
             // bottom edge scrolls the page along with the text.
             function ensureCursorVisible() {
+                // The hidden editor's caret is not where the reader is.
+                if (win.previewOpen)
+                    return;
+
                 var margin = win.editorFontPixelSize * 2;
                 var cursorTop = editor.y + editor.cursorRectangle.y;
                 var cursorBottom = cursorTop + editor.cursorRectangle.height;
@@ -676,6 +729,7 @@ ApplicationWindow {
                 y: Math.max(0, Math.max(42, Math.round(win.height * 0.05)) - win.footerHeight)
                 width: win.editorWidth
                 height: Math.max(editorFlick.height - y - 96, implicitHeight + 20)
+                visible: !win.previewOpen
                 text: ""
                 textFormat: TextEdit.PlainText
                 wrapMode: TextEdit.Wrap
@@ -1021,6 +1075,10 @@ ApplicationWindow {
 
                 onTextChanged: {
                     hoveredLinkUrl = "";
+                    // A file opened or reloaded from disk shows up in the
+                    // preview too.
+                    if (win.previewOpen)
+                        preview.text = backend.documentText();
                     if (win.searchUpdating)
                         return;
                     var contentChanged = backend.editorTextChanged();
@@ -1098,6 +1156,68 @@ ApplicationWindow {
                     forceActiveFocus();
                 }
             }
+
+            // Qt's Markdown renderer, the one printing uses, in the editor's
+            // place and type. Read-only: text can be selected and copied, and
+            // links open, but nothing is written back.
+            TextEdit {
+                id: preview
+                objectName: "markdownPreview"
+                x: editor.x
+                y: editor.y
+                width: editor.width
+                visible: win.previewOpen
+                readOnly: true
+                textFormat: TextEdit.MarkdownText
+                wrapMode: TextEdit.Wrap
+                selectByMouse: true
+                activeFocusOnPress: true
+                color: win.textColor
+                selectedTextColor: win.selectionTextColor
+                selectionColor: win.selectionFill
+                font.family: backend.editorFont
+                font.pixelSize: win.editorFontPixelSize
+                font.weight: Font.Normal
+                renderType: editor.renderType
+
+                onLinkActivated: function(link) {
+                    // Only links that name a scheme leave the app; an anchor
+                    // or a relative path has nowhere to go from here.
+                    if (/^[a-z][a-z0-9+.-]*:/i.test(link))
+                        Qt.openUrlExternally(link);
+                }
+
+                HoverHandler {
+                    cursorShape: preview.hoveredLink.length > 0
+                        ? Qt.PointingHandCursor : Qt.IBeamCursor
+                }
+
+                // A read-only text has no caret to move, so the keys that
+                // move through the document scroll it instead.
+                Keys.onPressed: function(event) {
+                    var line = win.editorFontPixelSize * 1.5;
+                    var page = Math.max(line, editorFlick.height - win.editorFontPixelSize * 2);
+                    var maxY = Math.max(0, editorFlick.contentHeight - editorFlick.height);
+                    var target;
+                    switch (event.key) {
+                    case Qt.Key_Escape:
+                        win.setPreviewOpen(false);
+                        event.accepted = true;
+                        return;
+                    case Qt.Key_Down: target = editorFlick.contentY + line; break;
+                    case Qt.Key_Up: target = editorFlick.contentY - line; break;
+                    case Qt.Key_Space:
+                    case Qt.Key_PageDown: target = editorFlick.contentY + page; break;
+                    case Qt.Key_PageUp: target = editorFlick.contentY - page; break;
+                    case Qt.Key_Home: target = 0; break;
+                    case Qt.Key_End: target = maxY; break;
+                    default: return;
+                    }
+                    scrollLinger.restart();
+                    editorFlick.scrollTo(editorFlick.clampContentY(target));
+                    event.accepted = true;
+                }
+            }
         }
 
         Row {
@@ -1148,6 +1268,19 @@ ApplicationWindow {
                 onClicked: fontPicker.opened ? fontPicker.close() : fontPicker.open()
             }
 
+            // Brighter while the preview is showing, so the way back is clear.
+            FooterIconButton {
+                objectName: "previewButton"
+                iconName: "preview"
+                size: win.scaledSize(16)
+                iconColor: win.previewOpen ? win.textColor : win.mutedColor
+                opacity: win.previewOpen ? 0.9 : 0.55
+                tooltip: win.previewOpen ? qsTr("Edit") : qsTr("Preview")
+                tooltipColor: win.panelColor
+                tooltipTextColor: win.textColor
+                onClicked: win.setPreviewOpen(!win.previewOpen)
+            }
+
             Label {
                 text: backend.status
                 color: win.mutedColor
@@ -1182,7 +1315,7 @@ ApplicationWindow {
             mutedColor: win.mutedColor
             highlightColor: backend.themeAccent
             onFontChosen: function(family) { backend.editorFont = family; }
-            onClosed: editor.forceActiveFocus()
+            onClosed: (win.previewOpen ? preview : editor).forceActiveFocus()
         }
 
         Label {
