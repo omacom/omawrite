@@ -960,8 +960,14 @@ private slots:
         // Pressing through accessibility does what a click does.
         auto *fontButton = window->findChild<QQuickItem *>(QStringLiteral("fontButton"));
         QSignalSpy clicked(fontButton, SIGNAL(clicked()));
-        QAccessible::queryAccessibleInterface(fontButton)->actionInterface()->doAction(QAccessibleActionInterface::pressAction());
+        QAccessibleInterface *font = QAccessible::queryAccessibleInterface(fontButton);
+        font->actionInterface()->doAction(QAccessibleActionInterface::pressAction());
         QCOMPARE(clicked.count(), 1);
+        // The tooltip hides while the picker is open, but the button keeps its name.
+        QTRY_VERIFY(fontButton->property("tooltip").toString().isEmpty());
+        QCOMPARE(font->text(QAccessible::Name), QStringLiteral("Font"));
+        font->actionInterface()->doAction(QAccessibleActionInterface::pressAction());
+        QCOMPARE(clicked.count(), 2);
     }
 
     void countsWordsAfterEditsWithoutBlocking() {

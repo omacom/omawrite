@@ -1142,6 +1142,7 @@ ApplicationWindow {
                 opacity: 0.55
                 // Its tooltip would sit on the list it just opened.
                 tooltip: fontPicker.opened ? "" : qsTr("Font")
+                label: qsTr("Font")
                 tooltipColor: win.panelColor
                 tooltipTextColor: win.textColor
                 onClicked: fontPicker.opened ? fontPicker.close() : fontPicker.open()
