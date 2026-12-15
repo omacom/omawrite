@@ -13,6 +13,7 @@
 #include <memory>
 
 class MarkdownHighlighter;
+class QDateTime;
 class QFont;
 class QTextDocument;
 class QWindow;
@@ -70,6 +71,7 @@ public:
     static QString normalizedLinkUrl(const QString &clipboardText);
     static QString suggestedFileName(const QString &text);
     static QString untitledName();
+    static QString draftFileName(const QString &text, const QDateTime &when, QString format);
     static QString tomlValue(const QString &text);
     static QString readableOn(const QString &color);
     static QFont printFont(const QFont &editorFont, qreal screenDpi);
@@ -150,6 +152,9 @@ private:
     void writeRecovery();
     void scheduleAutoSave();
     void autoSave();
+    bool untitledDraftReady() const;
+    void autoSaveUntitledDraft();
+    static QString draftsDirectory();
     void suspendAutoSave();
     void restoreRecovery();
     void clearRecovery();
@@ -196,7 +201,7 @@ private:
     QString m_lastKnownFileText;
     bool m_hasKnownFileContents = false;
     bool m_autoSaveSuspended = false;
-    bool m_autoSaveHeld = false;
+    int m_autoSaveHolds = 0;
     QString m_recoveryPath;
     std::unique_ptr<QLockFile> m_recoveryLock;
 

@@ -311,8 +311,12 @@ ApplicationWindow {
         }
 
         function onSaveDialogRequested(suggestedUrl) {
-            if (typeof filePicker !== "undefined" && filePicker)
+            if (typeof filePicker !== "undefined" && filePicker) {
+                // No auto-save while the picker is open: it would save the draft
+                // and carry out the pending close or open before the writer chose.
+                backend.holdAutoSave(true);
                 filePicker.saveFile(suggestedUrl);
+            }
         }
 
         function onSaveSucceeded() {
@@ -357,10 +361,12 @@ ApplicationWindow {
 
         function onSaveSelected(url) {
             backend.saveAs(url);
+            backend.holdAutoSave(false);
         }
 
         function onCancelled(forSave) {
             if (forSave) {
+                backend.holdAutoSave(false);
                 win.awaitingPendingSave = false;
                 win.pendingAction = "";
             }
@@ -368,6 +374,7 @@ ApplicationWindow {
 
         function onFailed(message, forSave) {
             if (forSave) {
+                backend.holdAutoSave(false);
                 win.awaitingPendingSave = false;
                 win.pendingAction = "";
             }
