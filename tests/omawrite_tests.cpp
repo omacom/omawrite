@@ -1,4 +1,5 @@
 #include <QtTest>
+#include <QAccessible>
 #include <QScopeGuard>
 #include <QThreadPool>
 #include <QSignalSpy>
@@ -923,6 +924,44 @@ private slots:
         highlighter.setDocument(nullptr);
         highlighter.setCaret(5);
         highlighter.setSearch(QStringLiteral("test"), 0);
+    }
+
+    void footerIconsArePressableButtons() {
+        const QString mainQmlPath = QFINDTESTDATA("../src/Main.qml");
+        QVERIFY(!mainQmlPath.isEmpty());
+
+        Backend backend;
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty(QStringLiteral("backend"), &backend);
+        QQmlComponent component(&engine, QUrl::fromLocalFile(mainQmlPath));
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        QScopedPointer<QObject> object(component.create());
+        auto *window = qobject_cast<QQuickWindow *>(object.data());
+        QVERIFY(window);
+        window->show();
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+
+        const QList<QPair<QString, QString>> buttons = {
+            {QStringLiteral("saveButton"), QStringLiteral("Save")},
+            {QStringLiteral("openButton"), QStringLiteral("Open")},
+            {QStringLiteral("fontButton"), QStringLiteral("Font")},
+        };
+        for (const auto &[objectName, label] : buttons) {
+            auto *item = window->findChild<QQuickItem *>(objectName);
+            QVERIFY(item);
+            QAccessibleInterface *iface = QAccessible::queryAccessibleInterface(item);
+            QVERIFY2(iface, qPrintable(objectName));
+            QCOMPARE(iface->role(), QAccessible::Button);
+            QCOMPARE(iface->text(QAccessible::Name), label);
+            QVERIFY(iface->actionInterface());
+            QVERIFY(iface->actionInterface()->actionNames().contains(QAccessibleActionInterface::pressAction()));
+        }
+
+        // Pressing through accessibility does what a click does.
+        auto *fontButton = window->findChild<QQuickItem *>(QStringLiteral("fontButton"));
+        QSignalSpy clicked(fontButton, SIGNAL(clicked()));
+        QAccessible::queryAccessibleInterface(fontButton)->actionInterface()->doAction(QAccessibleActionInterface::pressAction());
+        QCOMPARE(clicked.count(), 1);
     }
 
     void countsWordsAfterEditsWithoutBlocking() {

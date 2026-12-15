@@ -34,6 +34,11 @@ Item {
         }
     }
 
+    // Screen readers and agents find the icon by its tooltip and press it without a pointer.
+    Accessible.role: Accessible.Button
+    Accessible.name: tooltip
+    Accessible.onPressAction: control.clicked()
+
     Canvas {
         id: iconCanvas
 
