@@ -13,14 +13,21 @@ Dialog {
     property color activeButtonColor: "#428bca"
     property color activeButtonLabelColor: "#ffffff"
     property real textScale: 1
+    property bool notesEnabled: false
     property int containerWidth: 1280
     property int containerHeight: 820
     readonly property var shortcuts: [
         { key: "Ctrl+S", desc: qsTr("Save") },
         { key: "Ctrl+Shift+S", desc: qsTr("Save As") },
-        { key: "Ctrl+O", desc: qsTr("Open") },
+        { key: "Ctrl+O", desc: notesEnabled ? qsTr("Find a Note") : qsTr("Open") },
+        { key: "Ctrl+Shift+O", desc: qsTr("Open Any File") },
         { key: "Ctrl+N", desc: qsTr("New Window") },
         { key: "Ctrl+P", desc: qsTr("Print") },
+        { key: "Ctrl+T", desc: qsTr("New Note in a Tab"), notes: true },
+        { key: "Ctrl+W", desc: qsTr("Close Tab"), notes: true },
+        { key: "Ctrl+Tab / Ctrl+PgDown", desc: qsTr("Next Tab"), notes: true },
+        { key: "Ctrl+Shift+Tab / Ctrl+PgUp", desc: qsTr("Previous Tab"), notes: true },
+        { key: "Ctrl+1 … Ctrl+9", desc: qsTr("Go to Tab"), notes: true },
         { key: "Ctrl+Z", desc: qsTr("Undo") },
         { key: "Ctrl+Shift+Z / Ctrl+Y", desc: qsTr("Redo") },
         { key: "F11 / Super+F", desc: qsTr("Fullscreen") },
@@ -106,7 +113,7 @@ Dialog {
             rowSpacing: 10
 
             Repeater {
-                model: root.shortcuts
+                model: root.shortcuts.filter(function(entry) { return !entry.notes || root.notesEnabled; })
                 RowLayout {
                     Layout.fillWidth: true
                     Layout.preferredWidth: (shortcutsGrid.width

@@ -15,6 +15,26 @@ Install via the Omarchy Package Repository via the `omawrite` package. It's inst
 `omawrite` opens an empty document and `omawrite FILE` opens a Markdown file.
 `omawrite --help` answers in the terminal without opening a window.
 
+## Notes folder
+
+Omawrite can also work like a quiet Obsidian. Click the library icon (books on a
+shelf) in the footer and choose a folder of Markdown notes. From then on:
+
+- `Ctrl+O` finds a note by fuzzy-matching its name and folders, recent notes
+  first. `Enter` opens it in a new tab, `Ctrl+Enter` in the current one, and
+  `Shift+Enter` creates a note named after what you typed.
+- Notes stay open as tabs along the top. Leaving a tab saves it.
+  `Ctrl+Tab` / `Ctrl+Shift+Tab` (or `Ctrl+PgDown` / `Ctrl+PgUp`) move between
+  them, `Ctrl+1` to `Ctrl+9` jump to one, and `Ctrl+W` closes it.
+- The tabs come back the next time Omawrite starts.
+- `Ctrl+T` opens an empty tab to write in. When you leave it, it is saved in
+  the notes folder, named after its first line; an empty one just closes.
+- `Ctrl+Shift+O` still opens any file through the file chooser.
+
+Hidden folders such as `.obsidian`, `.git` and `.trash` are skipped. The `×`
+next to the folder name in the switcher turns all of this off again, and
+Omawrite is back to a single document with `Ctrl+O` as the file chooser.
+
 ## Shortcuts
 
 - `Ctrl+S` saves. Unsaved documents use the XDG desktop portal file picker.

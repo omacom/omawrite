@@ -17,6 +17,8 @@ class QFont;
 class QTextDocument;
 class QWindow;
 class QLockFile;
+class Vault;
+Q_MOC_INCLUDE("vault.h")
 
 class Backend : public QObject {
     Q_OBJECT
@@ -36,12 +38,15 @@ class Backend : public QObject {
     Q_PROPERTY(QString themePanelBackground READ themePanelBackground NOTIFY themeColorsChanged)
     Q_PROPERTY(QString editorFont READ editorFont WRITE setEditorFont NOTIFY editorFontChanged)
     Q_PROPERTY(QStringList availableFonts READ availableFonts CONSTANT)
+    // The optional notes folder and its tabs.
+    Q_PROPERTY(Vault *vault READ vault CONSTANT)
 
 public:
     explicit Backend(QObject *parent = nullptr);
     ~Backend() override;
 
     void setParentWindow(QWindow *window);
+    Vault *vault() const { return m_vault; }
 
     QUrl fileUrl() const { return m_fileUrl; }
     QString fileName() const;
@@ -90,6 +95,11 @@ public:
     Q_INVOKABLE void decreaseTextSize();
     Q_INVOKABLE void resetTextSize();
     Q_INVOKABLE void holdAutoSave(bool held);
+    // Writes pending changes now, as auto-save would a moment later, before
+    // the tab shows another file. Returns whether nothing is left unsaved.
+    Q_INVOKABLE bool flushAutoSave();
+    // An empty untitled document, for closing the last tab.
+    Q_INVOKABLE void newDocument();
     Q_INVOKABLE void printDocument();
     Q_INVOKABLE void copyAsHtml();
     Q_INVOKABLE void newWindow();
@@ -207,6 +217,7 @@ private:
     QString m_themePanelBackground;
     QString m_themeSelectionForeground;
     QString m_editorFont;
+    Vault *m_vault = nullptr;
     QFileSystemWatcher m_themeWatcher;
     QTimer m_themeReloadTimer;
 };

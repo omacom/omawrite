@@ -15,6 +15,7 @@
 #include "portalfilepicker.h"
 #include "systemtheme.h"
 #include "translator.h"
+#include "vault.h"
 
 int main(int argc, char *argv[]) {
     // Answered before the application exists, so it needs no display.
@@ -99,9 +100,23 @@ int main(int argc, char *argv[]) {
 
     backend.setParentWindow(qobject_cast<QWindow *>(engine.rootObjects().constFirst()));
 
+    // A file on the command line opens in a tab beside the ones kept from
+    // last time; without one, the tab that was showing opens again. A
+    // recovered draft keeps the window, and the tab follows whatever it shows.
+    Vault &vault = *backend.vault();
+    if (qEnvironmentVariableIsSet("OMAWRITE_NEW_WINDOW")) {
+        // Its own children are not new windows of this one.
+        qunsetenv("OMAWRITE_NEW_WINDOW");
+        vault.forgetTabs();
+    }
     const QStringList args = app.arguments();
     if (args.size() > 1)
         backend.openOrStartFile(QUrl::fromLocalFile(args.at(1)));
+    else if (vault.enabled() && vault.currentTab() >= 0)
+        backend.openOrStartFile(QUrl::fromLocalFile(vault.tabs().at(vault.currentTab())));
+    vault.openTab(Vault::pathForUrl(backend.fileUrl()));
+    if (backend.fileUrl().isLocalFile())
+        vault.noteOpened(Vault::pathForUrl(backend.fileUrl()));
 
     return app.exec();
 }

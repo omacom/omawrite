@@ -27,6 +27,7 @@
 #include "markdownhighlighter.h"
 #include "portalfilepicker.h"
 #include "translator.h"
+#include "vault.h"
 
 #include <QDBusConnection>
 #include <QDBusMessage>
@@ -336,6 +337,234 @@ class OmawriteTest : public QObject {
     Q_OBJECT
 
 private slots:
+
+    // Notes folder: off until chosen, then searched like Obsidian's quick
+    // switcher, with the notes opened from it kept as tabs.
+    void vaultIsOffWithoutAFolder() {
+        QTemporaryDir state;
+        QSettings settings(state.filePath(QStringLiteral("vault.ini")), QSettings::IniFormat);
+        Vault vault(nullptr, &settings);
+        QVERIFY(!vault.enabled());
+        QVERIFY(vault.search(QStringLiteral("a")).isEmpty());
+    }
+
+    void vaultFindsNotesButNotHiddenFolders() {
+        QTemporaryDir notes;
+        QTemporaryDir state;
+        writeNote(notes.path(), QStringLiteral("Inbox.md"));
+        writeNote(notes.path(), QStringLiteral("Projects/Homelab/Home network.md"));
+        writeNote(notes.path(), QStringLiteral(".obsidian/workspace.md"));
+        writeNote(notes.path(), QStringLiteral("Projects/picture.png"));
+        QSettings settings(state.filePath(QStringLiteral("vault.ini")), QSettings::IniFormat);
+        Vault vault(nullptr, &settings);
+        vault.setFolder(notes.path());
+        QVERIFY(vault.enabled());
+        QStringList found = vault.notes();
+        found.sort();
+        QCOMPARE(found, QStringList({QStringLiteral("Inbox.md"),
+                                     QStringLiteral("Projects/Homelab/Home network.md")}));
+    }
+
+    void vaultRanksFileNameMatchesAboveFolderMatches() {
+        // "home" is in both paths, but only one note is named for it.
+        QVERIFY(Vault::score(QStringLiteral("home"), QStringLiteral("Home/Shopping list.md"))
+                < Vault::score(QStringLiteral("home"), QStringLiteral("Archive/Home network.md")));
+        // Letters in order match across words; out of order they do not.
+        QVERIFY(Vault::score(QStringLiteral("hnw"), QStringLiteral("Home network.md")) >= 0);
+        QCOMPARE(Vault::score(QStringLiteral("wnh"), QStringLiteral("Home network.md")), -1);
+        // Spaces in the query are ignored, as in Obsidian.
+        QVERIFY(Vault::score(QStringLiteral("home net"), QStringLiteral("Home network.md")) >= 0);
+
+        QList<int> positions;
+        Vault::score(QStringLiteral("net"), QStringLiteral("A/Home network.md"), &positions);
+        QCOMPARE(positions, QList<int>({7, 8, 9}));
+    }
+
+    void vaultListsRecentNotesFirstWithoutAQuery() {
+        QTemporaryDir notes;
+        QTemporaryDir state;
+        writeNote(notes.path(), QStringLiteral("A.md"));
+        writeNote(notes.path(), QStringLiteral("B.md"));
+        writeNote(notes.path(), QStringLiteral("C.md"));
+        QSettings settings(state.filePath(QStringLiteral("vault.ini")), QSettings::IniFormat);
+        Vault vault(nullptr, &settings);
+        vault.setFolder(notes.path());
+        vault.noteOpened(notes.filePath(QStringLiteral("C.md")));
+        const QVariantList results = vault.search(QString());
+        QCOMPARE(results.size(), 3);
+        QCOMPARE(results.first().toMap().value(QStringLiteral("name")).toString(), QStringLiteral("C"));
+    }
+
+    void vaultTabsReuseOpenNotesAndCloseToANeighbour() {
+        QTemporaryDir notes;
+        QTemporaryDir state;
+        const QString a = writeNote(notes.path(), QStringLiteral("A.md"));
+        const QString b = writeNote(notes.path(), QStringLiteral("B.md"));
+        const QString c = writeNote(notes.path(), QStringLiteral("C.md"));
+        const QString ini = state.filePath(QStringLiteral("vault.ini"));
+        {
+            QSettings settings(ini, QSettings::IniFormat);
+            Vault vault(nullptr, &settings);
+            vault.setFolder(notes.path());
+            QCOMPARE(vault.openTab(a), 0);
+            QCOMPARE(vault.openTab(c), 1);
+            // A new tab goes beside the current one.
+            vault.setCurrentTab(0);
+            QCOMPARE(vault.openTab(b), 1);
+            QCOMPARE(vault.tabs(), QStringList({a, b, c}));
+            // A note already open is shown, not opened twice.
+            QCOMPARE(vault.openTab(c), 2);
+            QCOMPARE(vault.tabs().size(), 3);
+            QCOMPARE(vault.closeTab(2), 1);
+            QCOMPARE(vault.tabs(), QStringList({a, b}));
+            // An untitled draft is not kept between sessions.
+            vault.openTab(QString());
+        }
+        QSettings settings(ini, QSettings::IniFormat);
+        Vault restored(nullptr, &settings);
+        QCOMPARE(restored.tabs(), QStringList({a, b}));
+    }
+
+    void vaultCreatesNotesWithoutOverwriting() {
+        QTemporaryDir notes;
+        QTemporaryDir state;
+        const QString existing = writeNote(notes.path(), QStringLiteral("Taken.md"));
+        QSettings settings(state.filePath(QStringLiteral("vault.ini")), QSettings::IniFormat);
+        Vault vault(nullptr, &settings);
+        vault.setFolder(notes.path());
+        QCOMPARE(vault.createNote(QStringLiteral("Taken")), QString());
+        QFile file(existing);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QCOMPARE(file.readAll(), QByteArray("# note\n"));
+        QCOMPARE(vault.createNote(QStringLiteral("../escape")), QString());
+        const QString created = vault.createNote(QStringLiteral("Fresh idea"));
+        QCOMPARE(created, notes.filePath(QStringLiteral("Fresh idea.md")));
+        QVERIFY(QFileInfo::exists(created));
+        QVERIFY(vault.notes().contains(QStringLiteral("Fresh idea.md")));
+    }
+
+private:
+    static QString writeNote(const QString &root, const QString &relative) {
+        const QString path = QDir(root).filePath(relative);
+        QDir().mkpath(QFileInfo(path).absolutePath());
+        QFile file(path);
+        file.open(QIODevice::WriteOnly);
+        file.write("# note\n");
+        return QFileInfo(path).absoluteFilePath();
+    }
+
+private slots:
+    void vaultNewWindowLeavesTheRememberedTabsAlone() {
+        QTemporaryDir notes;
+        QTemporaryDir state;
+        const QString a = writeNote(notes.path(), QStringLiteral("A.md"));
+        const QString b = writeNote(notes.path(), QStringLiteral("B.md"));
+        const QString ini = state.filePath(QStringLiteral("vault.ini"));
+        {
+            QSettings settings(ini, QSettings::IniFormat);
+            Vault first(nullptr, &settings);
+            first.setFolder(notes.path());
+            first.openTab(a);
+        }
+        {
+            QSettings settings(ini, QSettings::IniFormat);
+            Vault second(nullptr, &settings);
+            second.forgetTabs();
+            QVERIFY(second.tabs().isEmpty());
+            second.openTab(QString());
+            second.openTab(b);
+        }
+        QSettings settings(ini, QSettings::IniFormat);
+        Vault restored(nullptr, &settings);
+        QCOMPARE(restored.tabs(), QStringList({a}));
+    }
+
+    void vaultNamesDraftsAfterTheirFirstLine() {
+        QTemporaryDir notes;
+        QTemporaryDir state;
+        QSettings settings(state.filePath(QStringLiteral("vault.ini")), QSettings::IniFormat);
+        Vault vault(nullptr, &settings);
+        QCOMPARE(vault.draftPath(QStringLiteral("# Anything")), QString());
+        vault.setFolder(notes.path());
+        QCOMPARE(vault.draftPath(QStringLiteral("\n\n## Shopping list\n- eggs")),
+                 notes.filePath(QStringLiteral("Shopping list.md")));
+        QCOMPARE(vault.draftPath(QStringLiteral("Plans: a/b?")),
+                 notes.filePath(QStringLiteral("Plans- a-b-.md")));
+        QCOMPARE(vault.draftPath(QStringLiteral("...hidden")),
+                 notes.filePath(QStringLiteral("hidden.md")));
+        QCOMPARE(vault.draftPath(QStringLiteral("#")), notes.filePath(QStringLiteral("Untitled.md")));
+        writeNote(notes.path(), QStringLiteral("Shopping list.md"));
+        writeNote(notes.path(), QStringLiteral("Shopping list 2.md"));
+        QCOMPARE(vault.draftPath(QStringLiteral("# Shopping list")),
+                 notes.filePath(QStringLiteral("Shopping list 3.md")));
+    }
+
+    void vaultSavePromptStartsInTheNotesFolder() {
+        QTemporaryDir notes;
+        Backend backend;
+        QVERIFY(!backend.suggestedSaveUrl().toLocalFile().startsWith(notes.path()));
+        backend.vault()->setFolder(notes.path());
+        QCOMPARE(backend.suggestedSaveUrl(),
+                 QUrl::fromLocalFile(notes.filePath(QStringLiteral("Untitled.md"))));
+        // The setting would otherwise carry into the tests that follow.
+        backend.vault()->setFolder(QString());
+    }
+
+    void vaultReservesADraftNameOnlyOnce() {
+        QTemporaryDir notes;
+        QTemporaryDir state;
+        QSettings settings(state.filePath(QStringLiteral("vault.ini")), QSettings::IniFormat);
+        Vault vault(nullptr, &settings);
+        vault.setFolder(notes.path());
+        // Two windows saving drafts with the same first line.
+        const QString first = vault.reserveDraftPath(QStringLiteral("# Idea"));
+        const QString second = vault.reserveDraftPath(QStringLiteral("# Idea"));
+        QCOMPARE(first, notes.filePath(QStringLiteral("Idea.md")));
+        QCOMPARE(second, notes.filePath(QStringLiteral("Idea 2.md")));
+        vault.releaseDraftPath(second);
+        QVERIFY(!QFileInfo::exists(second));
+        // A file with something in it is never released.
+        QFile file(first);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write("kept");
+        file.close();
+        vault.releaseDraftPath(first);
+        QVERIFY(QFileInfo::exists(first));
+    }
+
+    void vaultEmptySearchStopsAtTheLimit() {
+        QTemporaryDir notes;
+        QTemporaryDir state;
+        for (int i = 0; i < 30; ++i)
+            writeNote(notes.path(), QStringLiteral("Note %1.md").arg(i, 2, 10, QLatin1Char('0')));
+        QSettings settings(state.filePath(QStringLiteral("vault.ini")), QSettings::IniFormat);
+        Vault vault(nullptr, &settings);
+        vault.setFolder(notes.path());
+        vault.noteOpened(notes.filePath(QStringLiteral("Note 29.md")));
+        vault.noteOpened(notes.filePath(QStringLiteral("Note 29.md")));
+        const QVariantList results = vault.search(QString(), 10);
+        QCOMPARE(results.size(), 10);
+        QCOMPARE(results.at(0).toMap().value(QStringLiteral("name")).toString(), QStringLiteral("Note 29"));
+        QCOMPARE(results.at(1).toMap().value(QStringLiteral("name")).toString(), QStringLiteral("Note 00"));
+    }
+
+    void vaultTurnsOffAndKeepsOnlyTheCurrentTab() {
+        QTemporaryDir notes;
+        QTemporaryDir state;
+        const QString a = writeNote(notes.path(), QStringLiteral("A.md"));
+        const QString b = writeNote(notes.path(), QStringLiteral("B.md"));
+        QSettings settings(state.filePath(QStringLiteral("vault.ini")), QSettings::IniFormat);
+        Vault vault(nullptr, &settings);
+        vault.setFolder(notes.path());
+        vault.openTab(a);
+        vault.openTab(b);
+        vault.setFolder(QString());
+        vault.closeOtherTabs();
+        QVERIFY(!vault.enabled());
+        QCOMPARE(vault.tabs(), QStringList({b}));
+        QCOMPARE(vault.currentTab(), 0);
+    }
+
     void initTestCase() {
         QStandardPaths::setTestModeEnabled(true);
         QVERIFY(m_settingsDirectory.isValid());

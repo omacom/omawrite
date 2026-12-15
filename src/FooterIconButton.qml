@@ -85,6 +85,16 @@ Item {
                 context.lineTo(13, 13.5);
                 context.moveTo(5, 9.5);
                 context.lineTo(11, 9.5);
+            } else if (control.iconName === "library") {
+                // Books on a shelf, the last one leaning: the notes folder.
+                context.moveTo(3, 2.5);
+                context.lineTo(3, 13.5);
+                context.moveTo(6, 4.5);
+                context.lineTo(6, 13.5);
+                context.moveTo(9, 3.5);
+                context.lineTo(9, 13.5);
+                context.moveTo(11, 4);
+                context.lineTo(13.5, 13.2);
             } else {
                 context.moveTo(2.5, 13);
                 context.lineTo(2.5, 3.5);

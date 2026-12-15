@@ -19,6 +19,7 @@
 #include <QRegularExpression>
 #include <QScreen>
 #include <QSettings>
+#include "vault.h"
 #include <QStandardPaths>
 #include <QStringDecoder>
 #include <QJsonDocument>
@@ -179,7 +180,7 @@ QString Backend::normalizedLinkUrl(const QString &clipboardText) {
     return url.toString();
 }
 
-Backend::Backend(QObject *parent) : QObject(parent) {
+Backend::Backend(QObject *parent) : QObject(parent), m_vault(new Vault(this)) {
     // A settings file truncated by a crash reads back as an empty value, and
     // both that and a NaN would clamp to the smallest size rather than fall
     // back to the default.
@@ -541,8 +542,13 @@ void Backend::printDocument() {
 }
 
 void Backend::newWindow() {
-    const bool started = QProcess::startDetached(QCoreApplication::applicationFilePath(),
-                                                 QStringList());
+    // The new window starts empty rather than reopening this one's tabs.
+    QProcess process;
+    process.setProgram(QCoreApplication::applicationFilePath());
+    QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
+    environment.insert(QStringLiteral("OMAWRITE_NEW_WINDOW"), QStringLiteral("1"));
+    process.setProcessEnvironment(environment);
+    const bool started = process.startDetached();
     if (!started)
         setStatus(tr("Could not open a new window."));
 }
@@ -1033,6 +1039,27 @@ void Backend::holdAutoSave(bool held) {
         scheduleAutoSave();
 }
 
+void Backend::newDocument() {
+    loadDocumentText(QString());
+    emit fileOpened();
+    clearRecovery();
+    clearKnownFileContents();
+    unwatchFiles();
+    m_autoSaveTimer.stop();
+    m_autoSaveSuspended = false;
+    setFileUrl(QUrl());
+    setModified(false);
+    setStatus(QString());
+}
+
+bool Backend::flushAutoSave() {
+    if (m_modified && m_autoSaveTimer.isActive()) {
+        m_autoSaveTimer.stop();
+        autoSave();
+    }
+    return !m_modified;
+}
+
 void Backend::autoSave() {
     if (!m_modified || !m_fileUrl.isLocalFile() || m_autoSaveSuspended || m_autoSaveHeld)
         return;
@@ -1338,6 +1365,12 @@ void Backend::watchOmarchyTheme() {
 QUrl Backend::suggestedSaveUrl() const {
     if (m_fileUrl.isLocalFile())
         return m_fileUrl;
+
+    // With a notes folder, a new document is saved at its top, under the
+    // name a draft tab would get.
+    const QString draft = m_vault->draftPath(currentDocumentText());
+    if (!draft.isEmpty())
+        return QUrl::fromLocalFile(draft);
 
     const QString savedDirectory = QSettings().value(lastSaveDirectorySetting).toString();
     const QDir directory = savedDirectory.isEmpty() || !QDir(savedDirectory).exists()
