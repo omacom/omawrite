@@ -10,6 +10,7 @@ Button {
     property color activeLabelColor: "#ffffff"
     property color labelColor: primary ? activeLabelColor : "#d0d0d0"
     property real textScale: 1
+    property string fontFamily: ""
     // A label that marks its access key with "&", as Qt writes them ("&Save",
     // "&&" for an ampersand), so each translation picks its own. The dialog
     // binds the key; the button underlines it.
@@ -55,7 +56,7 @@ Button {
         color: control.labelColor
         horizontalAlignment: Text.AlignHCenter
         verticalAlignment: Text.AlignVCenter
-        font.family: "IBM Plex Mono"
+        font.family: control.fontFamily
         font.pixelSize: Math.round(12 * control.textScale)
     }
 

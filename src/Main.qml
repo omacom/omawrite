@@ -382,6 +382,7 @@ ApplicationWindow {
         darkMode: win.darkMode
         pageColor: win.pageColor
         textScale: win.textScale
+        fontFamily: backend.defaultFont
         textColor: win.textColor
         strongTextColor: win.textColor
         activeButtonColor: backend.themeAccent
@@ -411,6 +412,7 @@ ApplicationWindow {
         darkMode: win.darkMode
         pageColor: win.pageColor
         textScale: win.textScale
+        fontFamily: backend.defaultFont
         textColor: win.textColor
         strongTextColor: win.textColor
         activeButtonColor: backend.themeAccent
@@ -427,6 +429,7 @@ ApplicationWindow {
         darkMode: win.darkMode
         pageColor: win.pageColor
         textScale: win.textScale
+        fontFamily: backend.defaultFont
         textColor: win.textColor
         activeButtonColor: backend.themeAccent
         activeButtonLabelColor: backend.themeAccentForeground
@@ -1152,7 +1155,7 @@ ApplicationWindow {
                 text: backend.status
                 color: win.mutedColor
                 opacity: 0.55
-                font.family: "IBM Plex Mono"
+                font.family: backend.defaultFont
                 font.pixelSize: win.scaledSize(11)
                 visible: text !== ""
                 elide: Text.ElideRight
@@ -1175,7 +1178,7 @@ ApplicationWindow {
             maximumHeight: Math.min(win.scaledSize(440), win.height - 80)
             fonts: backend.availableFonts
             currentFont: backend.editorFont
-            defaultFont: "IBM Plex Mono"
+            defaultFont: backend.defaultFont
             textScale: win.textScale
             panelColor: win.panelColor
             textColor: win.textColor
@@ -1193,7 +1196,7 @@ ApplicationWindow {
             text: qsTr("%n Words", "", backend.wordCount)
             color: win.mutedColor
             opacity: 0.75
-            font.family: "IBM Plex Mono"
+            font.family: backend.defaultFont
             font.pixelSize: win.scaledSize(11)
         }
 
