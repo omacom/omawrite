@@ -14,6 +14,7 @@
 
 class MarkdownHighlighter;
 class QFont;
+class QPrinter;
 class QTextDocument;
 class QWindow;
 class QLockFile;
@@ -82,6 +83,7 @@ public:
     Q_INVOKABLE void save();
     Q_INVOKABLE void saveAsDialog();
     Q_INVOKABLE void saveAs(const QUrl &url);
+    Q_INVOKABLE QUrl suggestedSaveUrl() const;
     Q_INVOKABLE void setStatus(const QString &status);
     Q_INVOKABLE void discardRecovery();
     Q_INVOKABLE void reloadFromDisk();
@@ -90,10 +92,11 @@ public:
     Q_INVOKABLE void decreaseTextSize();
     Q_INVOKABLE void resetTextSize();
     Q_INVOKABLE void holdAutoSave(bool held);
-    // The printers CUPS offers, the default first.
-    Q_INVOKABLE static QStringList printers();
-    // Prints every page when fromPage is 0.
+    // The printers CUPS offers as {name, label, isDefault}, the default first.
+    Q_INVOKABLE static QVariantList printers();
+    // Every page when fromPage is 0, and on to the last when toPage is.
     Q_INVOKABLE void printDocument(const QString &printerName, int copies, int fromPage, int toPage);
+    Q_INVOKABLE void savePdf(const QUrl &url, int fromPage, int toPage);
     Q_INVOKABLE void copyAsHtml();
     Q_INVOKABLE void newWindow();
     Q_INVOKABLE QString clipboardUrl() const;
@@ -142,7 +145,7 @@ private:
     void setFileUrl(const QUrl &url);
     void setModified(bool modified);
     void saveTo(const QUrl &url);
-    QUrl suggestedSaveUrl() const;
+    bool render(QPrinter &printer, int fromPage, int toPage);
     QString currentDocumentText() const;
     void setWordCount(int words);
     void refreshWordCount();

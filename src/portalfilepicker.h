@@ -21,10 +21,13 @@ public:
 
     Q_INVOKABLE void openFile(const QString &folder = {});
     Q_INVOKABLE void saveFile(const QUrl &suggestedUrl);
+    // Asks where to save a PDF of the document named by suggestedUrl.
+    Q_INVOKABLE void savePdf(const QUrl &suggestedUrl);
 
 signals:
     void openSelected(const QUrl &url);
     void saveSelected(const QUrl &url);
+    void pdfSelected(const QUrl &url);
     void cancelled(bool forSave);
     void failed(const QString &message, bool forSave);
 
@@ -32,8 +35,9 @@ private slots:
     void handleResponse(uint response, const QVariantMap &results);
 
 private:
-    enum class Action { None, Open, Save };
+    enum class Action { None, Open, Save, SavePdf };
 
+    void requestSave(const QUrl &suggestedUrl, Action action);
     void requestFile(const QString &method, const QString &title, QVariantMap options, Action action);
     bool connectToRequestPath(const QString &path);
     void clearPending();

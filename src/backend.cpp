@@ -12,6 +12,7 @@
 #include <QGuiApplication>
 #include <QMimeData>
 #include <QProcess>
+#include <QPageSize>
 #include <QPrinter>
 #include <QPrinterInfo>
 #include <QQuickItem>
@@ -23,6 +24,7 @@
 #include <QStringDecoder>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QLocale>
 #include <QLockFile>
 #include <QSaveFile>
 #include <QTextBlock>
@@ -38,6 +40,7 @@
 #include <algorithm>
 #include <cmath>
 #include <iterator>
+#include <limits>
 
 #include "markdownhighlighter.h"
 
@@ -516,29 +519,62 @@ QFont Backend::printFont(const QFont &editorFont, qreal screenDpi) {
     return font;
 }
 
-QStringList Backend::printers() {
-    QStringList names;
-    for (const QPrinterInfo &info : QPrinterInfo::availablePrinters())
-        names << info.printerName();
+QVariantList Backend::printers() {
     const QString preferred = QPrinterInfo::defaultPrinterName();
-    if (names.removeOne(preferred))
-        names.prepend(preferred);
-    return names;
+    QVariantList printers;
+    for (const QPrinterInfo &info : QPrinterInfo::availablePrinters()) {
+        const bool isDefault = info.printerName() == preferred;
+        const QVariantMap printer{
+            {QStringLiteral("name"), info.printerName()},
+            {QStringLiteral("label"), info.description().isEmpty() ? info.printerName() : info.description()},
+            {QStringLiteral("isDefault"), isDefault},
+        };
+        if (isDefault)
+            printers.prepend(printer);
+        else
+            printers.append(printer);
+    }
+    return printers;
 }
 
 void Backend::printDocument(const QString &printerName, int copies, int fromPage, int toPage) {
-    if (!m_document) {
-        setStatus(tr("There is no document to print."));
-        return;
-    }
-
     QPrinter printer(QPrinter::HighResolution);
     printer.setPrinterName(printerName);
     // The printer's own paper, which QPrinter leaves at its A4 default.
     printer.setPageSize(QPrinterInfo::printerInfo(printerName).defaultPageSize());
     printer.setCopyCount(copies);
+    render(printer, fromPage, toPage);
+}
+
+void Backend::savePdf(const QUrl &url, int fromPage, int toPage) {
+    // An empty file name would send the PDF to the default printer instead.
+    if (!url.isLocalFile()) {
+        setStatus(tr("Only local files can be saved."));
+        return;
+    }
+
+    const QString targetName = QFileInfo(url.toLocalFile()).fileName();
+    QPrinter printer(QPrinter::HighResolution);
+    printer.setOutputFormat(QPrinter::PdfFormat);
+    printer.setOutputFileName(url.toLocalFile());
+    // Qt's default is A4 everywhere, but a US locale prints on Letter.
+    if (QLocale().measurementSystem() == QLocale::ImperialUSSystem)
+        printer.setPageSize(QPageSize(QPageSize::Letter));
+    if (!render(printer, fromPage, toPage))
+        return;
+    if (printer.printerState() == QPrinter::Error)
+        setStatus(tr("Could not write %1.").arg(targetName));
+    else
+        setStatus(tr("Saved %1").arg(targetName));
+}
+
+bool Backend::render(QPrinter &printer, int fromPage, int toPage) {
+    if (!m_document) {
+        setStatus(tr("There is no document to print."));
+        return false;
+    }
     if (fromPage > 0)
-        printer.setFromTo(fromPage, toPage);
+        printer.setFromTo(fromPage, toPage > 0 ? toPage : std::numeric_limits<int>::max());
 
     QTextDocument rendered;
     const QScreen *screen = m_parentWindow ? m_parentWindow->screen()
@@ -547,6 +583,7 @@ void Backend::printDocument(const QString &printerName, int copies, int fromPage
                                       screen ? screen->logicalDotsPerInchY() : 0.0));
     rendered.setMarkdown(currentDocumentText());
     rendered.print(&printer);
+    return true;
 }
 
 void Backend::newWindow() {
