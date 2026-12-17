@@ -1397,15 +1397,45 @@ int Backend::countWords(const QString &text) {
 }
 
 QString Backend::suggestedFileName(const QString &text) {
-    QString name = text.section(QLatin1Char('\n'), 0, 0).trimmed();
-    name.replace(QRegularExpression(QStringLiteral("[/\\x00-\\x1f\\x7f]")),
-                 QStringLiteral("-"));
-    name = name.left(120).trimmed();
-    if (name.isEmpty() || name == QStringLiteral(".") || name == QStringLiteral(".."))
+    QString title = text.section(QLatin1Char('\n'), 0, 0).trimmed();
+    if (title.endsWith(QStringLiteral(".md"), Qt::CaseInsensitive))
+        title.chop(3);
+
+    const QString decomposed = title.normalized(QString::NormalizationForm_KD);
+    QString name;
+    bool pendingDash = false;
+    QChar::Script baseScript = QChar::Script_Unknown;
+    for (const char32_t c : decomposed.toUcs4()) {
+        if (c == U'\'' || c == U'\u2019')
+            continue;
+        if (QChar::isMark(c)) {
+            // Accents come off Latin letters only. Elsewhere a mark is part
+            // of the letter, as the breve is in Cyrillic й.
+            if (!name.isEmpty() && !pendingDash
+                && !(baseScript == QChar::Script_Latin
+                     && QChar::category(c) == QChar::Mark_NonSpacing))
+                name += QString::fromUcs4(&c, 1);
+            continue;
+        }
+        if (!QChar::isLetterOrNumber(c)) {
+            pendingDash = !name.isEmpty();
+            baseScript = QChar::Script_Unknown;
+            continue;
+        }
+        if (pendingDash)
+            name += QLatin1Char('-');
+        pendingDash = false;
+        baseScript = QChar::script(c);
+        const char32_t lower = QChar::toLower(c);
+        name += QString::fromUcs4(&lower, 1);
+    }
+
+    name = name.normalized(QString::NormalizationForm_C).left(120);
+    while (name.endsWith(QLatin1Char('-')))
+        name.chop(1);
+    if (name.isEmpty())
         name = tr("Untitled");
-    if (!name.endsWith(QStringLiteral(".md"), Qt::CaseInsensitive))
-        name += QStringLiteral(".md");
-    return name;
+    return name + QStringLiteral(".md");
 }
 
 void Backend::setWordCount(int words) {
