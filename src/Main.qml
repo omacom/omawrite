@@ -30,12 +30,6 @@ ApplicationWindow {
     readonly property real textScale: backend.textScale
     readonly property int editorFontPixelSize: scaledSize(20)
     readonly property int footerHeight: scaledSize(32)
-    // Never wider than the Flickable's viewport, whatever the floor asks for:
-    // a tiling compositor can resize the window below its minimum width.
-    readonly property int editorWidth: Math.min(
-        Math.round(writerFontMetrics.averageCharacterWidth * 65),
-        Math.max(360, width - Math.round(writerFontMetrics.averageCharacterWidth * 20)),
-        Math.max(0, width - 48))
     property bool closeConfirmed: false
     property bool searchOpen: false
     property bool searchUpdating: false
@@ -674,7 +668,8 @@ ApplicationWindow {
                 // The resting position counts from the window's top edge, so
                 // take back the top inset the Flickable already adds.
                 y: Math.max(0, Math.max(42, Math.round(win.height * 0.05)) - win.footerHeight)
-                width: win.editorWidth
+                width: Math.min(Math.round(writerFontMetrics.averageCharacterWidth * 65),
+                                Math.max(0, editorFlick.width - 8))
                 height: Math.max(editorFlick.height - y - 96, implicitHeight + 20)
                 text: ""
                 textFormat: TextEdit.PlainText

@@ -5,6 +5,7 @@
 #include <QSignalSpy>
 #include <QSemaphore>
 #include <QFont>
+#include <QFontMetricsF>
 #include <QAbstractTextDocumentLayout>
 #include <QTextBlock>
 #include <QTextDocument>
@@ -3714,13 +3715,17 @@ private slots:
         QObject *viewport = editor->parent();
         QVERIFY(viewport);
 
-        // A resize reaches the window through its platform window, so the
-        // bindings only see the new width once the events are delivered.
-        const int minimumWidth = window->property("minimumWidth").toInt();
-        window->setProperty("width", minimumWidth);
+        const QFont font = editor->property("font").value<QFont>();
+        const int measure = qRound(QFontMetricsF(font).averageCharWidth() * 65);
+        QCOMPARE(editor->property("width").toInt(), measure);
+
+        // Tiling can leave too little space for the full writing measure.
+        const int narrowWidth = qMin(650, measure);
+        window->setProperty("width", narrowWidth);
         QCoreApplication::processEvents();
-        QCOMPARE(window->property("width").toInt(), minimumWidth);
-        QVERIFY(editor->property("x").toInt() > 0);
+        QCOMPARE(window->property("width").toInt(), narrowWidth);
+        QCOMPARE(editor->property("width").toInt(), viewport->property("width").toInt() - 8);
+        QCOMPARE(editor->property("x").toInt(), 4);
 
         // A tiling compositor resizes below the minimum the window asks for.
         window->setProperty("width", 394);
