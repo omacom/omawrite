@@ -534,6 +534,8 @@ void Backend::printDocument(const QString &printerName, int copies, int fromPage
 
     QPrinter printer(QPrinter::HighResolution);
     printer.setPrinterName(printerName);
+    // The printer's own paper, which QPrinter leaves at its A4 default.
+    printer.setPageSize(QPrinterInfo::printerInfo(printerName).defaultPageSize());
     printer.setCopyCount(copies);
     if (fromPage > 0)
         printer.setFromTo(fromPage, toPage);
