@@ -30,12 +30,6 @@ ApplicationWindow {
     readonly property real textScale: backend.textScale
     readonly property int editorFontPixelSize: scaledSize(20)
     readonly property int footerHeight: scaledSize(32)
-    // The designed 65-column measure on wide windows, collapsed to the
-    // window's width once the window is too narrow to hold it, so a tiled
-    // window doesn't keep the column's side margins.
-    readonly property int editorWidth: Math.min(
-        Math.round(writerFontMetrics.averageCharacterWidth * 65),
-        Math.max(0, width - 56))
     property bool closeConfirmed: false
     property bool searchOpen: false
     property bool searchUpdating: false
@@ -674,7 +668,8 @@ ApplicationWindow {
                 // The resting position counts from the window's top edge, so
                 // take back the top inset the Flickable already adds.
                 y: Math.max(0, Math.max(42, Math.round(win.height * 0.05)) - win.footerHeight)
-                width: win.editorWidth
+                width: Math.min(Math.round(writerFontMetrics.averageCharacterWidth * 65),
+                                Math.max(0, editorFlick.width - 8))
                 height: Math.max(editorFlick.height - y - 96, implicitHeight + 20)
                 text: ""
                 textFormat: TextEdit.PlainText
