@@ -94,9 +94,13 @@ PortalFileFilter markdownFilter() {
             {{0, QStringLiteral("*.md")}, {0, QStringLiteral("*.markdown")}}};
 }
 
-PortalFileFilters documentFilters() {
+PortalFileFilter pdfFilter() {
+    return {PortalFilePicker::tr("PDF files"), {{0, QStringLiteral("*.pdf")}}};
+}
+
+PortalFileFilters filtersWith(const PortalFileFilter &filter) {
     return {
-        markdownFilter(),
+        filter,
         {PortalFilePicker::tr("All files"), {{0, QStringLiteral("*")}}},
     };
 }
@@ -118,17 +122,31 @@ void PortalFilePicker::openFile(const QString &folder) {
     options.insert(QStringLiteral("modal"), true);
     options.insert(QStringLiteral("multiple"), false);
     options.insert(QStringLiteral("current_folder"), portalPathBytes(existingFolderOrHome(folder)));
-    options.insert(QStringLiteral("filters"), QVariant::fromValue(documentFilters()));
+    options.insert(QStringLiteral("filters"), QVariant::fromValue(filtersWith(markdownFilter())));
     options.insert(QStringLiteral("current_filter"), QVariant::fromValue(markdownFilter()));
     requestFile(QStringLiteral("OpenFile"), tr("Open File"), options, Action::Open);
 }
 
 void PortalFilePicker::saveFile(const QUrl &suggestedUrl) {
-    const QString fallbackName = tr("Untitled") + QStringLiteral(".md");
+    requestSave(suggestedUrl, Action::Save);
+}
+
+void PortalFilePicker::savePdf(const QUrl &suggestedUrl) {
+    requestSave(suggestedUrl, Action::SavePdf);
+}
+
+void PortalFilePicker::requestSave(const QUrl &suggestedUrl, Action action) {
+    const bool pdf = action == Action::SavePdf;
+    const QString suffix = pdf ? QStringLiteral(".pdf") : QStringLiteral(".md");
+    const QString fallbackName = tr("Untitled") + suffix;
     const QFileInfo target(suggestedUrl.isLocalFile()
                                ? suggestedUrl.toLocalFile()
                                : QDir::home().filePath(fallbackName));
-    const QString fileName = target.fileName().isEmpty() ? fallbackName : target.fileName();
+    QString fileName = target.fileName().isEmpty() ? fallbackName : target.fileName();
+    // notes.md saves as notes.pdf beside it.
+    if (pdf)
+        fileName = QFileInfo(fileName).completeBaseName() + suffix;
+    const PortalFileFilter filter = pdf ? pdfFilter() : markdownFilter();
 
     QVariantMap options;
     options.insert(QStringLiteral("accept_label"), tr("Save"));
@@ -136,9 +154,9 @@ void PortalFilePicker::saveFile(const QUrl &suggestedUrl) {
     options.insert(QStringLiteral("current_folder"),
                    portalPathBytes(existingFolderOrHome(target.absolutePath())));
     options.insert(QStringLiteral("current_name"), fileName);
-    options.insert(QStringLiteral("filters"), QVariant::fromValue(documentFilters()));
-    options.insert(QStringLiteral("current_filter"), QVariant::fromValue(markdownFilter()));
-    requestFile(QStringLiteral("SaveFile"), tr("Save File"), options, Action::Save);
+    options.insert(QStringLiteral("filters"), QVariant::fromValue(filtersWith(filter)));
+    options.insert(QStringLiteral("current_filter"), QVariant::fromValue(filter));
+    requestFile(QStringLiteral("SaveFile"), pdf ? tr("Save as PDF") : tr("Save File"), options, action);
 }
 
 bool PortalFilePicker::connectToRequestPath(const QString &path) {
@@ -257,6 +275,8 @@ void PortalFilePicker::handleResponse(uint response, const QVariantMap &results)
         emit openSelected(url);
     else if (action == Action::Save)
         emit saveSelected(url);
+    else if (action == Action::SavePdf)
+        emit pdfSelected(url);
 }
 
 void PortalFilePicker::clearPending() {

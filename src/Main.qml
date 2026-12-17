@@ -37,6 +37,8 @@ ApplicationWindow {
         Math.max(360, width - Math.round(writerFontMetrics.averageCharacterWidth * 20)),
         Math.max(0, width - 48))
     property bool closeConfirmed: false
+    // The pages a PDF on its way through the file picker is to hold.
+    property var pdfPages: [0, 0]
     property bool searchOpen: false
     property bool searchUpdating: false
     property bool searchReplacing: false
@@ -266,7 +268,10 @@ ApplicationWindow {
 
     Shortcut {
         sequence: "Ctrl+P"
-        onActivated: backend.printDocument()
+        onActivated: {
+            printDialog.printers = backend.printers();
+            printDialog.open();
+        }
     }
 
     Shortcut {
@@ -359,6 +364,10 @@ ApplicationWindow {
             backend.saveAs(url);
         }
 
+        function onPdfSelected(url) {
+            backend.savePdf(url, win.pdfPages[0], win.pdfPages[1]);
+        }
+
         function onCancelled(forSave) {
             if (forSave) {
                 win.awaitingPendingSave = false;
@@ -420,6 +429,30 @@ ApplicationWindow {
 
         onKeepRequested: backend.keepExternalVersion()
         onReloadRequested: backend.reloadFromDisk()
+    }
+
+    PrintDialog {
+        id: printDialog
+        objectName: "printDialog"
+        fileName: backend.fileName
+        darkMode: win.darkMode
+        pageColor: win.pageColor
+        textScale: win.textScale
+        textColor: win.textColor
+        strongTextColor: win.textColor
+        mutedColor: win.mutedColor
+        activeButtonColor: backend.themeAccent
+        activeButtonLabelColor: backend.themeAccentForeground
+        containerWidth: win.width
+        containerHeight: win.height
+
+        onPrintRequested: (printer, copies, fromPage, toPage) =>
+            backend.printDocument(printer, copies, fromPage, toPage)
+        onPdfRequested: (fromPage, toPage) => {
+            win.pdfPages = [fromPage, toPage];
+            if (typeof filePicker !== "undefined" && filePicker)
+                filePicker.savePdf(backend.suggestedSaveUrl());
+        }
     }
 
     ShortcutsDialog {

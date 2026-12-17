@@ -28,6 +28,7 @@
 #include "portalfilepicker.h"
 #include "translator.h"
 
+#include <QDBusArgument>
 #include <QDBusConnection>
 #include <QDBusMessage>
 #include <QDBusObjectPath>
@@ -2619,6 +2620,55 @@ private slots:
             QTRY_COMPARE(cancelSpy.count(), 4);
             QCOMPARE(cancelSpy.last().first().toBool(), false);
 
+            // A PDF is asked for as one, beside the document, and answers on its own
+            // signal: never as a Markdown save to the chosen path.
+            QSignalSpy pdfSpy(&picker, &PortalFilePicker::pdfSelected);
+            const QString chosenPdf = dir.filePath(QStringLiteral("saved.pdf"));
+            chooser.lastMethod.clear();
+            picker.savePdf(QUrl::fromLocalFile(dir.filePath(QStringLiteral("draft.notes.md"))));
+            QTRY_COMPARE(chooser.lastMethod, QStringLiteral("SaveFile"));
+            QCOMPARE(chooser.lastTitle, QStringLiteral("Save as PDF"));
+            QCOMPARE(chooser.lastOptions.value(QStringLiteral("current_name")).toString(),
+                     QStringLiteral("draft.notes.pdf"));
+            QString filterName;
+            const QDBusArgument filter =
+                chooser.lastOptions.value(QStringLiteral("current_filter")).value<QDBusArgument>();
+            uint ruleType = 1;
+            QString pattern;
+            filter.beginStructure();
+            filter >> filterName;
+            filter.beginArray();
+            filter.beginStructure();
+            filter >> ruleType >> pattern;
+            QCOMPARE(filterName, QStringLiteral("PDF files"));
+            QCOMPARE(ruleType, 0u);
+            QCOMPARE(pattern, QStringLiteral("*.pdf"));
+            chooser.respond(0, {{QStringLiteral("uris"),
+                                 QStringList{QUrl::fromLocalFile(chosenPdf).toString()}}});
+            QTRY_COMPARE(pdfSpy.count(), 1);
+            QCOMPARE(pdfSpy.first().first().toUrl(), QUrl::fromLocalFile(chosenPdf));
+            QCOMPARE(saveSpy.count(), 1);
+
+            // Cancelling one, or Save As replacing it, is not a cancelled save.
+            picker.savePdf(QUrl());
+            QTRY_COMPARE(chooser.lastOptions.value(QStringLiteral("current_name")).toString(),
+                         QStringLiteral("Untitled.pdf"));
+            chooser.respond(1);
+            QTRY_COMPARE(cancelSpy.count(), 5);
+            QCOMPARE(cancelSpy.last().first().toBool(), false);
+            chooser.lastMethod.clear();
+            picker.savePdf(QUrl::fromLocalFile(chosenSave));
+            QTRY_COMPARE(chooser.lastMethod, QStringLiteral("SaveFile"));
+            picker.saveFile(QUrl::fromLocalFile(chosenSave));
+            QCOMPARE(cancelSpy.count(), 6);
+            QCOMPARE(cancelSpy.last().first().toBool(), false);
+            QTRY_COMPARE(chooser.lastOptions.value(QStringLiteral("current_name")).toString(),
+                         QStringLiteral("saved.md"));
+            chooser.respond(0, {{QStringLiteral("uris"),
+                                 QStringList{QUrl::fromLocalFile(chosenSave).toString()}}});
+            QTRY_COMPARE(saveSpy.count(), 2);
+            QCOMPARE(pdfSpy.count(), 1);
+
             // Missing portal object emits failed(..., true) for a save without cancelled().
             serviceBus.unregisterObject(QStringLiteral("/org/freedesktop/portal/desktop"));
             picker.saveFile(QUrl::fromLocalFile(chosenSave));
@@ -2626,7 +2676,7 @@ private slots:
             QCOMPARE(failSpy.last().at(0).toString(),
                      QStringLiteral("The desktop's file chooser (xdg-desktop-portal) is not available."));
             QCOMPARE(failSpy.last().at(1).toBool(), true);
-            QCOMPARE(cancelSpy.count(), 4);
+            QCOMPARE(cancelSpy.count(), 6);
 
             // Re-register and leave a save request pending so destruction must close it.
             QVERIFY(serviceBus.registerObject(QStringLiteral("/org/freedesktop/portal/desktop"),
@@ -2665,6 +2715,27 @@ private slots:
         QCOMPARE(backend.suggestedOpenDirectory(), dir.path());
 
         // Selecting a file to save writes it.
+        emit filePicker.saveSelected(QUrl::fromLocalFile(savePath));
+        QCOMPARE(readFile(savePath), QByteArray("from portal"));
+
+        // Save as PDF writes the pages asked for to the path the picker gives,
+        // and the next Markdown save is Markdown again.
+        const QString pdfPath = dir.filePath(QStringLiteral("out.pdf"));
+        QObject *printDialog = window->findChild<QObject *>(QStringLiteral("printDialog"));
+        QVERIFY(printDialog);
+        QVERIFY(QMetaObject::invokeMethod(printDialog, "pdfRequested", Q_ARG(int, 1), Q_ARG(int, 0)));
+        QCOMPARE(window->property("pdfPages").toList(), QVariantList({1, 0}));
+        // The picker was asked for a PDF, not a save: with no portal here it
+        // says so, and a pending close is not called off.
+        window->setProperty("pendingAction", QStringLiteral("close"));
+        QVERIFY(QMetaObject::invokeMethod(printDialog, "pdfRequested", Q_ARG(int, 1), Q_ARG(int, 0)));
+        QCOMPARE(backend.status(),
+                 QStringLiteral("The desktop's file chooser (xdg-desktop-portal) is not available."));
+        QCOMPARE(window->property("pendingAction").toString(), QStringLiteral("close"));
+        window->setProperty("pendingAction", QString());
+        emit filePicker.pdfSelected(QUrl::fromLocalFile(pdfPath));
+        QVERIFY(readFile(pdfPath).startsWith("%PDF"));
+        QCOMPARE(backend.status(), QStringLiteral("Saved out.pdf"));
         emit filePicker.saveSelected(QUrl::fromLocalFile(savePath));
         QCOMPARE(readFile(savePath), QByteArray("from portal"));
 
@@ -2721,6 +2792,55 @@ private slots:
         QVERIFY(!html.contains(QStringLiteral("font-family")));
         QVERIFY(!html.contains(QStringLiteral("margin")));
         QCOMPARE(mimeData->text(), QStringLiteral("Title\nFirst bold.\nSecond."));
+    }
+
+    void savesTheChosenPagesAsPdf() {
+        const QString mainQmlPath = QFINDTESTDATA("../src/Main.qml");
+        QVERIFY(!mainQmlPath.isEmpty());
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+
+        Backend backend;
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty(QStringLiteral("backend"), &backend);
+        QQmlComponent component(&engine, QUrl::fromLocalFile(mainQmlPath));
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        QScopedPointer<QObject> window(component.create());
+        QVERIFY2(window, qPrintable(component.errorString()));
+        QObject *editor = window->findChild<QObject *>(QStringLiteral("sourceEditor"));
+        QVERIFY(editor);
+        QStringList paragraphs;
+        for (int i = 1; i <= 200; ++i)
+            paragraphs << QStringLiteral("Paragraph %1 runs on long enough to wrap onto a second line.").arg(i);
+        editor->setProperty("text", paragraphs.join(QStringLiteral("\n\n")));
+
+        const auto pages = [&](int fromPage, int toPage) {
+            const QString path = dir.filePath(QStringLiteral("%1-%2.pdf").arg(fromPage).arg(toPage));
+            backend.savePdf(QUrl::fromLocalFile(path), fromPage, toPage);
+            return int(QString::fromLatin1(readFile(path))
+                           .count(QRegularExpression(QStringLiteral("/Type\\s*/Page\\b(?!s)"))));
+        };
+        const int all = pages(0, 0);
+        QVERIFY2(all > 3, qPrintable(QString::number(all)));
+        QCOMPARE(pages(2, 3), 2);
+        QCOMPARE(pages(2, 0), all - 1);
+        QCOMPARE(pages(all, all + 5), 1);
+
+        // A4, but Letter where the paper is Letter.
+        const auto mediaBox = [&](const QLocale &locale) {
+            const QLocale previous;
+            QLocale::setDefault(locale);
+            const QString path = dir.filePath(locale.name() + QStringLiteral(".pdf"));
+            backend.savePdf(QUrl::fromLocalFile(path), 1, 1);
+            QLocale::setDefault(previous);
+            return QRegularExpression(QStringLiteral("/MediaBox \\[([^\\]]*)\\]"))
+                .match(QString::fromLatin1(readFile(path))).captured(1).simplified();
+        };
+        QCOMPARE(mediaBox(QLocale(QLocale::German, QLocale::Germany)), QStringLiteral("0 0 595.000000 842.000000"));
+        QCOMPARE(mediaBox(QLocale(QLocale::English, QLocale::UnitedStates)), QStringLiteral("0 0 612.000000 792.000000"));
+
+        backend.savePdf(QUrl::fromLocalFile(dir.filePath(QStringLiteral("missing/out.pdf"))), 0, 0);
+        QCOMPARE(backend.status(), QStringLiteral("Could not write out.pdf."));
     }
 
     void flashesScrollBarOnlyWhenPaging() {
@@ -3509,6 +3629,191 @@ private slots:
         QCOMPARE(cancelSpy.count(), 2);
         QCOMPARE(discardSpy.count(), 2);
         QCOMPARE(saveSpy.count(), 2);
+    }
+
+    void printDialogPrintsOnEnterAndCancelsOnEscape() {
+        const QString dialogQmlPath = QFINDTESTDATA("../src/PrintDialog.qml");
+        QVERIFY(!dialogQmlPath.isEmpty());
+
+        QQmlEngine engine;
+        QStringList warnings;
+        QObject::connect(&engine, &QQmlEngine::warnings, [&warnings](const QList<QQmlError> &list) {
+            for (const QQmlError &warning : list)
+                warnings << warning.toString();
+        });
+        QQmlComponent component(&engine);
+        component.setData(R"QML(
+            import QtQuick
+            import QtQuick.Controls
+            ApplicationWindow {
+                width: 640
+                height: 420
+                visible: true
+                PrintDialog { objectName: "dialog"; containerWidth: 640; containerHeight: 420 }
+            }
+        )QML", QUrl::fromLocalFile(QFileInfo(dialogQmlPath).absolutePath() + QStringLiteral("/Harness.qml")));
+        QScopedPointer<QObject> root(component.create());
+        QVERIFY2(root, qPrintable(component.errorString()));
+        auto *window = qobject_cast<QQuickWindow *>(root.data());
+        QObject *dialog = root->findChild<QObject *>(QStringLiteral("dialog"));
+        QVERIFY(window && dialog);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+
+        QSignalSpy printSpy(dialog, SIGNAL(printRequested(QString,int,int,int)));
+        QSignalSpy pdfSpy(dialog, SIGNAL(pdfRequested(int,int)));
+        const QVariantMap office{{QStringLiteral("name"), QStringLiteral("Office")},
+                                 {QStringLiteral("label"), QStringLiteral("Office")},
+                                 {QStringLiteral("isDefault"), true}};
+        const QVariantMap home{{QStringLiteral("name"), QStringLiteral("Home")},
+                               {QStringLiteral("label"), QStringLiteral("Home")}};
+        const auto open = [&](const QVariantList &printers) {
+            dialog->setProperty("printers", printers);
+            QVERIFY(QMetaObject::invokeMethod(dialog, "open"));
+            QTRY_VERIFY(dialog->property("opened").toBool());
+        };
+        const auto item = [&](const char *name) {
+            auto *found = root->findChild<QQuickItem *>(QLatin1String(name));
+            return found;
+        };
+        const auto typeInto = [&](const char *name, const char *text) {
+            QVERIFY(item(name));
+            item(name)->forceActiveFocus();
+            QTest::keyClick(window, Qt::Key_A, Qt::ControlModifier);
+            for (const QChar c : QString::fromUtf8(text))
+                QTest::sendKeyEvent(QTest::Click, window, Qt::Key_unknown, QString(c), Qt::NoModifier);
+        };
+
+        // Enter prints all of it, once, on the default printer.
+        open({office, home});
+        QVERIFY(item("destinationList")->hasActiveFocus());
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_COMPARE(printSpy.count(), 1);
+        QCOMPARE(printSpy.at(0), QVariantList({QStringLiteral("Office"), 1, 0, 0}));
+        QVERIFY(!dialog->property("opened").toBool());
+
+        // Typed ahead of the dialog, as it fades in, Enter prints too.
+        dialog->setProperty("printers", QVariantList({office}));
+        QVERIFY(QMetaObject::invokeMethod(dialog, "open"));
+        QVERIFY(!dialog->property("opened").toBool());
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_COMPARE(printSpy.count(), 2);
+        // A second Enter, as it fades out, prints nothing more.
+        QVERIFY(dialog->property("visible").toBool());
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY(!dialog->property("visible").toBool());
+        QCOMPARE(printSpy.count(), 2);
+
+        // The arrows pick a printer, and Save as PDF after the printers.
+        open({office, home});
+        QTest::keyClick(window, Qt::Key_Down);
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_COMPARE(printSpy.count(), 3);
+        QCOMPARE(printSpy.at(2).at(0), QVariant(QStringLiteral("Home")));
+        open({office, home});
+        QTest::keyClick(window, Qt::Key_Down);
+        QTest::keyClick(window, Qt::Key_Down);
+        QVERIFY(dialog->property("toPdf").toBool());
+        // A PDF has no copies to ask for.
+        QVERIFY(!item("copiesField")->isVisible());
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_COMPARE(pdfSpy.count(), 1);
+        QCOMPARE(pdfSpy.at(0), QVariantList({0, 0}));
+        QCOMPARE(printSpy.count(), 3);
+
+        // With no printer, Save as PDF is the one choice.
+        open({});
+        QVERIFY(dialog->property("toPdf").toBool());
+        typeInto("pagesField", "3-");
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_COMPARE(pdfSpy.count(), 2);
+        QCOMPARE(pdfSpy.at(1), QVariantList({3, 0}));
+
+        // Numbers count as typed, without leaving their field, and a range
+        // given backwards is the same range.
+        open({office});
+        typeInto("copiesField", "3");
+        typeInto("pagesField", "4–2");
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_COMPARE(printSpy.count(), 4);
+        QCOMPARE(printSpy.at(3), QVariantList({QStringLiteral("Office"), 3, 2, 4}));
+        open({office});
+        typeInto("copiesField", "1");
+        QTest::keyClick(window, Qt::Key_Up);
+        typeInto("pagesField", "x5");
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_COMPARE(printSpy.count(), 5);
+        QCOMPARE(printSpy.at(4), QVariantList({QStringLiteral("Office"), 2, 5, 5}));
+
+        // A click picks a printer, and the button prints on it.
+        open({office, home});
+        const auto centre = [&](QQuickItem *target, qreal y) {
+            return target->mapToScene(QPointF(target->width() / 2, y)).toPoint();
+        };
+        const qreal rowHeight = dialog->property("rowHeight").toReal();
+        QTest::mouseClick(window, Qt::LeftButton, {}, centre(item("destinationList"), rowHeight * 1.5));
+        QTRY_COMPARE(item("destinationList")->property("currentIndex").toInt(), 1);
+        QTest::mouseClick(window, Qt::LeftButton, {},
+                          centre(item("printButton"), item("printButton")->height() / 2));
+        QTRY_COMPARE(printSpy.count(), 6);
+        QCOMPARE(printSpy.at(5).at(0), QVariant(QStringLiteral("Home")));
+        // Nothing answers twice: not Enter again on the Print button as the
+        // dialog fades out, and not Print clicked after Escape.
+        open({office});
+        item("printButton")->forceActiveFocus();
+        QTest::keyClick(window, Qt::Key_Return);
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY(!dialog->property("visible").toBool());
+        QCOMPARE(printSpy.count(), 7);
+        open({office});
+        QTest::keyClick(window, Qt::Key_Escape);
+        QVERIFY(dialog->property("visible").toBool());
+        QTest::mouseClick(window, Qt::LeftButton, {},
+                          centre(item("printButton"), item("printButton")->height() / 2));
+        QTRY_VERIFY(!dialog->property("visible").toBool());
+        QCOMPARE(printSpy.count(), 7);
+        // A double click on a destination prints on it.
+        open({office, home});
+        QTest::mouseDClick(window, Qt::LeftButton, {}, centre(item("destinationList"), rowHeight * 1.5));
+        QTRY_COMPARE(printSpy.count(), 8);
+        QCOMPARE(printSpy.at(7).at(0), QVariant(QStringLiteral("Home")));
+
+        // In a window too short for every printer at a large text size, the
+        // list gives way and scrolls, and the buttons stay in the window.
+        dialog->setProperty("containerHeight", 300);
+        dialog->setProperty("textScale", 1.5);
+        QVariantList many;
+        for (int i = 1; i <= 5; ++i)
+            many << QVariantMap{{QStringLiteral("name"), QStringLiteral("P%1").arg(i)},
+                                {QStringLiteral("label"), QStringLiteral("P%1").arg(i)}};
+        open(many);
+        QQuickItem *printButton = item("printButton");
+        QVERIFY(printButton->mapToScene(QPointF(0, printButton->height())).y() <= 300);
+        for (int i = 0; i < 4; ++i)
+            QTest::keyClick(window, Qt::Key_Down);
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_COMPARE(printSpy.count(), 9);
+        QCOMPARE(printSpy.at(8).at(0), QVariant(QStringLiteral("P5")));
+        dialog->setProperty("containerHeight", 420);
+        dialog->setProperty("textScale", 1);
+
+        // Each opening starts over, and Escape, Alt+C or Enter on Cancel print nothing.
+        open({office, home});
+        QCOMPARE(item("copiesField")->property("text").toString(), QStringLiteral("1"));
+        QCOMPARE(item("pagesField")->property("text").toString(), QString());
+        QCOMPARE(item("destinationList")->property("currentIndex").toInt(), 0);
+        item("pagesField")->forceActiveFocus();
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!dialog->property("opened").toBool());
+        open({office});
+        QTest::keyClick(window, Qt::Key_C, Qt::AltModifier);
+        QTRY_VERIFY(!dialog->property("opened").toBool());
+        open({office});
+        item("cancelPrintButton")->forceActiveFocus();
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY(!dialog->property("opened").toBool());
+        QCOMPARE(printSpy.count(), 9);
+        QCOMPARE(pdfSpy.count(), 2);
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(QLatin1Char('\n'))));
     }
 
     void unsavedChangesDialogTakesTheLetterFromTheEditor() {

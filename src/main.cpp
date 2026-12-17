@@ -1,6 +1,6 @@
 #include <QFont>
 #include <QFontDatabase>
-#include <QApplication>
+#include <QGuiApplication>
 #include <QIcon>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
@@ -21,7 +21,11 @@ int main(int argc, char *argv[]) {
     if (const std::optional<int> exitCode = Cli::handleArguments(argc, argv))
         return *exitCode;
 
-    QApplication app(argc, argv);
+    // Omawrite sets its own style, fonts and colors; the session's platform theme
+    // (qtengine on Omarchy) would only add KF6 and a portal read.
+    qputenv("QT_QPA_PLATFORMTHEME", "generic");
+
+    QGuiApplication app(argc, argv);
     app.setApplicationName(QStringLiteral("omawrite"));
     app.setDesktopFileName(QStringLiteral("omawrite"));
     app.setWindowIcon(QIcon::fromTheme(QStringLiteral("omawrite")));
