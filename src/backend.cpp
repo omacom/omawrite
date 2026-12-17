@@ -521,12 +521,18 @@ QFont Backend::printFont(const QFont &editorFont, qreal screenDpi) {
 
 QVariantList Backend::printers() {
     const QString preferred = QPrinterInfo::defaultPrinterName();
+    const QList<QPrinterInfo> infos = QPrinterInfo::availablePrinters();
+    QStringList descriptions;
+    for (const QPrinterInfo &info : infos)
+        descriptions << info.description();
     QVariantList printers;
-    for (const QPrinterInfo &info : QPrinterInfo::availablePrinters()) {
+    for (const QPrinterInfo &info : infos) {
         const bool isDefault = info.printerName() == preferred;
+        // Two queues on one model can share a description; their names differ.
+        const bool named = info.description().isEmpty() || descriptions.count(info.description()) > 1;
         const QVariantMap printer{
             {QStringLiteral("name"), info.printerName()},
-            {QStringLiteral("label"), info.description().isEmpty() ? info.printerName() : info.description()},
+            {QStringLiteral("label"), named ? info.printerName() : info.description()},
             {QStringLiteral("isDefault"), isDefault},
         };
         if (isDefault)

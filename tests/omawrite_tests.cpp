@@ -3777,6 +3777,25 @@ private slots:
         QTRY_COMPARE(printSpy.count(), 8);
         QCOMPARE(printSpy.at(7).at(0), QVariant(QStringLiteral("Home")));
 
+        // In a window too short for every printer at a large text size, the
+        // list gives way and scrolls, and the buttons stay in the window.
+        dialog->setProperty("containerHeight", 300);
+        dialog->setProperty("textScale", 1.5);
+        QVariantList many;
+        for (int i = 1; i <= 5; ++i)
+            many << QVariantMap{{QStringLiteral("name"), QStringLiteral("P%1").arg(i)},
+                                {QStringLiteral("label"), QStringLiteral("P%1").arg(i)}};
+        open(many);
+        QQuickItem *printButton = item("printButton");
+        QVERIFY(printButton->mapToScene(QPointF(0, printButton->height())).y() <= 300);
+        for (int i = 0; i < 4; ++i)
+            QTest::keyClick(window, Qt::Key_Down);
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_COMPARE(printSpy.count(), 9);
+        QCOMPARE(printSpy.at(8).at(0), QVariant(QStringLiteral("P5")));
+        dialog->setProperty("containerHeight", 420);
+        dialog->setProperty("textScale", 1);
+
         // Each opening starts over, and Escape, Alt+C or Enter on Cancel print nothing.
         open({office, home});
         QCOMPARE(item("copiesField")->property("text").toString(), QStringLiteral("1"));
@@ -3792,7 +3811,7 @@ private slots:
         item("cancelPrintButton")->forceActiveFocus();
         QTest::keyClick(window, Qt::Key_Return);
         QTRY_VERIFY(!dialog->property("opened").toBool());
-        QCOMPARE(printSpy.count(), 8);
+        QCOMPARE(printSpy.count(), 9);
         QCOMPARE(pdfSpy.count(), 2);
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(QLatin1Char('\n'))));
     }

@@ -64,6 +64,7 @@ Dialog {
     focus: true
     closePolicy: Popup.CloseOnEscape
     width: Math.min(Math.max(scaled(420), dialogButtons.implicitWidth + 40), containerWidth - 48)
+    height: Math.min(implicitHeight, containerHeight - 48)
     x: Math.round((containerWidth - width) / 2)
     y: Math.round((containerHeight - height) / 2)
     padding: 20
@@ -167,9 +168,12 @@ Dialog {
             font.bold: true
         }
 
+        // The list gives way, and scrolls, when the window is too short for it.
         Well {
             Layout.fillWidth: true
-            implicitHeight: destinationList.height + 8
+            Layout.fillHeight: true
+            Layout.preferredHeight: Math.min(destinationList.contentHeight, root.rowHeight * 6) + 8
+            Layout.minimumHeight: root.rowHeight + 8
             focused: destinationList.activeFocus
 
             ListView {
@@ -178,7 +182,7 @@ Dialog {
                 x: 4
                 y: 4
                 width: parent.width - 8
-                height: Math.min(contentHeight, root.rowHeight * 6)
+                height: parent.height - 8
                 clip: true
                 activeFocusOnTab: true
                 boundsBehavior: Flickable.StopAtBounds
