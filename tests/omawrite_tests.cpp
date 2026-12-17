@@ -2744,23 +2744,25 @@ private slots:
             lines << QStringLiteral("line %1").arg(i);
         editor->setProperty("text", lines.join(QLatin1Char('\n')));
 
-        const auto scrolled = [&](QPoint pixels, QPoint angle, Qt::ScrollPhase phase) {
-            scroll->setProperty("contentY", 0);
+        const auto sendWheel = [&](QPoint pixels, QPoint angle, Qt::ScrollPhase phase) {
             const QPointF at = scroll->mapToScene(QPointF(scroll->width() / 2, scroll->height() / 2));
             QWheelEvent wheel(at, window->mapToGlobal(at), pixels, angle, Qt::NoButton, {}, phase, false);
             QGuiApplication::sendEvent(window, &wheel);
-            QTest::qWait(400);
-            return scroll->property("contentY").toReal();
         };
+        const auto contentY = [scroll] { return scroll->property("contentY").toReal(); };
+        const qreal notch = scroll->property("wheelStep").toReal();
+        QVERIFY(notch > 50);
 
         // A wheel notch with only an angle scrolls a few lines.
-        const qreal notch = scrolled(QPoint(), QPoint(0, -120), Qt::NoScrollPhase);
-        QVERIFY(notch > 50);
+        sendWheel(QPoint(), QPoint(0, -120), Qt::NoScrollPhase);
+        QTRY_COMPARE(contentY(), notch);
         // Hyprland gives a notch a few pixels besides its angle, but no phase:
         // still a whole notch, not 15 pixels.
-        QCOMPARE(scrolled(QPoint(0, -15), QPoint(0, -120), Qt::NoScrollPhase), notch);
+        sendWheel(QPoint(0, -15), QPoint(0, -120), Qt::NoScrollPhase);
+        QTRY_COMPARE(contentY(), 2 * notch);
         // Fingers on a touchpad scroll in phases and move by their pixels.
-        QCOMPARE(scrolled(QPoint(0, -15), QPoint(0, -120), Qt::ScrollUpdate), 15.0);
+        sendWheel(QPoint(0, -15), QPoint(0, -120), Qt::ScrollUpdate);
+        QCOMPARE(contentY(), 2 * notch + 15);
     }
 
     void breaksLinesOnReturn() {
