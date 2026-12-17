@@ -12,8 +12,8 @@
 #include <QGuiApplication>
 #include <QMimeData>
 #include <QProcess>
-#include <QPrintDialog>
 #include <QPrinter>
+#include <QPrinterInfo>
 #include <QQuickItem>
 #include <QQuickTextDocument>
 #include <QRegularExpression>
@@ -516,28 +516,35 @@ QFont Backend::printFont(const QFont &editorFont, qreal screenDpi) {
     return font;
 }
 
-void Backend::printDocument() {
+QStringList Backend::printers() {
+    QStringList names;
+    for (const QPrinterInfo &info : QPrinterInfo::availablePrinters())
+        names << info.printerName();
+    const QString preferred = QPrinterInfo::defaultPrinterName();
+    if (names.removeOne(preferred))
+        names.prepend(preferred);
+    return names;
+}
+
+void Backend::printDocument(const QString &printerName, int copies, int fromPage, int toPage) {
     if (!m_document) {
         setStatus(tr("There is no document to print."));
         return;
     }
 
     QPrinter printer(QPrinter::HighResolution);
-    QPrintDialog dialog(&printer);
-    dialog.setWindowTitle(tr("Print %1").arg(fileName()));
-    dialog.winId();
-    if (dialog.windowHandle() && m_parentWindow)
-        dialog.windowHandle()->setTransientParent(m_parentWindow);
+    printer.setPrinterName(printerName);
+    printer.setCopyCount(copies);
+    if (fromPage > 0)
+        printer.setFromTo(fromPage, toPage);
 
-    if (dialog.exec() == QDialog::Accepted) {
-        QTextDocument rendered;
-        const QScreen *screen = m_parentWindow ? m_parentWindow->screen()
-                                               : QGuiApplication::primaryScreen();
-        rendered.setDefaultFont(printFont(m_document->defaultFont(),
-                                          screen ? screen->logicalDotsPerInchY() : 0.0));
-        rendered.setMarkdown(currentDocumentText());
-        rendered.print(&printer);
-    }
+    QTextDocument rendered;
+    const QScreen *screen = m_parentWindow ? m_parentWindow->screen()
+                                           : QGuiApplication::primaryScreen();
+    rendered.setDefaultFont(printFont(m_document->defaultFont(),
+                                      screen ? screen->logicalDotsPerInchY() : 0.0));
+    rendered.setMarkdown(currentDocumentText());
+    rendered.print(&printer);
 }
 
 void Backend::newWindow() {

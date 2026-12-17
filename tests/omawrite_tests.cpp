@@ -3511,6 +3511,95 @@ private slots:
         QCOMPARE(saveSpy.count(), 2);
     }
 
+    void printDialogPrintsOnEnterAndCancelsOnEscape() {
+        const QString dialogQmlPath = QFINDTESTDATA("../src/PrintDialog.qml");
+        QVERIFY(!dialogQmlPath.isEmpty());
+
+        QQmlEngine engine;
+        QStringList warnings;
+        QObject::connect(&engine, &QQmlEngine::warnings, [&warnings](const QList<QQmlError> &list) {
+            for (const QQmlError &warning : list)
+                warnings << warning.toString();
+        });
+        QQmlComponent component(&engine);
+        component.setData(R"QML(
+            import QtQuick
+            import QtQuick.Controls
+            ApplicationWindow {
+                width: 640
+                height: 420
+                visible: true
+                PrintDialog { objectName: "dialog"; containerWidth: 640; containerHeight: 420 }
+            }
+        )QML", QUrl::fromLocalFile(QFileInfo(dialogQmlPath).absolutePath() + QStringLiteral("/Harness.qml")));
+        QScopedPointer<QObject> root(component.create());
+        QVERIFY2(root, qPrintable(component.errorString()));
+        auto *window = qobject_cast<QQuickWindow *>(root.data());
+        QObject *dialog = root->findChild<QObject *>(QStringLiteral("dialog"));
+        QVERIFY(window && dialog);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+
+        QSignalSpy printSpy(dialog, SIGNAL(printRequested(QString,int,int,int)));
+        const auto open = [&](const QStringList &printers) {
+            dialog->setProperty("printers", printers);
+            QVERIFY(QMetaObject::invokeMethod(dialog, "open"));
+            QTRY_VERIFY(dialog->property("opened").toBool());
+        };
+        const auto typeInto = [&](const char *name, char digit) {
+            auto *box = root->findChild<QQuickItem *>(QLatin1String(name));
+            QVERIFY(box);
+            box->forceActiveFocus();
+            QTest::keyClick(window, Qt::Key_A, Qt::ControlModifier);
+            QTest::keyClick(window, digit);
+        };
+
+        // Enter prints all of it, once, on the default printer.
+        open({QStringLiteral("Office"), QStringLiteral("PDF")});
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_COMPARE(printSpy.count(), 1);
+        QCOMPARE(printSpy.at(0).mid(0, 3), QVariantList({QStringLiteral("Office"), 1, 0}));
+        QVERIFY(!dialog->property("opened").toBool());
+
+        // Enter prints from the printer list too.
+        open({QStringLiteral("Office"), QStringLiteral("PDF")});
+        root->findChild<QQuickItem *>(QStringLiteral("printerBox"))->forceActiveFocus();
+        QTest::keyClick(window, Qt::Key_Down);
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_COMPARE(printSpy.count(), 2);
+        QCOMPARE(printSpy.at(1).at(0), QVariant(QStringLiteral("PDF")));
+
+        // Numbers count as typed, without leaving their field.
+        open({QStringLiteral("Office")});
+        root->findChild<QObject *>(QStringLiteral("pageRangeButton"))->setProperty("checked", true);
+        typeInto("copiesBox", '3');
+        typeInto("fromPageBox", '2');
+        typeInto("toPageBox", '4');
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_COMPARE(printSpy.count(), 3);
+        QCOMPARE(printSpy.at(2), QVariantList({QStringLiteral("Office"), 3, 2, 4}));
+
+        // Each opening starts over, and Escape, Alt+C or Enter on Cancel print nothing.
+        open({QStringLiteral("Office")});
+        QCOMPARE(root->findChild<QObject *>(QStringLiteral("copiesBox"))->property("value").toInt(), 1);
+        QVERIFY(root->findChild<QObject *>(QStringLiteral("allPagesButton"))->property("checked").toBool());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!dialog->property("opened").toBool());
+        open({QStringLiteral("Office")});
+        QTest::keyClick(window, Qt::Key_C, Qt::AltModifier);
+        QTRY_VERIFY(!dialog->property("opened").toBool());
+        open({QStringLiteral("Office")});
+        root->findChild<QQuickItem *>(QStringLiteral("cancelPrintButton"))->forceActiveFocus();
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY(!dialog->property("opened").toBool());
+
+        // With no printer there is nothing to print to.
+        open({});
+        QVERIFY(!root->findChild<QObject *>(QStringLiteral("printButton"))->property("enabled").toBool());
+        QTest::keyClick(window, Qt::Key_Return);
+        QCOMPARE(printSpy.count(), 3);
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(QLatin1Char('\n'))));
+    }
+
     void unsavedChangesDialogTakesTheLetterFromTheEditor() {
         QTemporaryDir directory;
         QVERIFY(directory.isValid());

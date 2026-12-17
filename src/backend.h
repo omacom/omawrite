@@ -90,7 +90,10 @@ public:
     Q_INVOKABLE void decreaseTextSize();
     Q_INVOKABLE void resetTextSize();
     Q_INVOKABLE void holdAutoSave(bool held);
-    Q_INVOKABLE void printDocument();
+    // The printers CUPS offers, the default first.
+    Q_INVOKABLE static QStringList printers();
+    // Prints every page when fromPage is 0.
+    Q_INVOKABLE void printDocument(const QString &printerName, int copies, int fromPage, int toPage);
     Q_INVOKABLE void copyAsHtml();
     Q_INVOKABLE void newWindow();
     Q_INVOKABLE QString clipboardUrl() const;

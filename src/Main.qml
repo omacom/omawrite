@@ -266,7 +266,10 @@ ApplicationWindow {
 
     Shortcut {
         sequence: "Ctrl+P"
-        onActivated: backend.printDocument()
+        onActivated: {
+            printDialog.printers = backend.printers();
+            printDialog.open();
+        }
     }
 
     Shortcut {
@@ -420,6 +423,23 @@ ApplicationWindow {
 
         onKeepRequested: backend.keepExternalVersion()
         onReloadRequested: backend.reloadFromDisk()
+    }
+
+    PrintDialog {
+        id: printDialog
+        fileName: backend.fileName
+        darkMode: win.darkMode
+        pageColor: win.pageColor
+        textScale: win.textScale
+        textColor: win.textColor
+        strongTextColor: win.textColor
+        activeButtonColor: backend.themeAccent
+        activeButtonLabelColor: backend.themeAccentForeground
+        containerWidth: win.width
+        containerHeight: win.height
+
+        onPrintRequested: (printer, copies, fromPage, toPage) =>
+            backend.printDocument(printer, copies, fromPage, toPage)
     }
 
     ShortcutsDialog {
