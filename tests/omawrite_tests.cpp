@@ -441,6 +441,10 @@ private slots:
                  QStringLiteral("My first draft.md"));
         QCOMPARE(Backend::suggestedFileName(QStringLiteral("###### Deep\nBody")),
                  QStringLiteral("Deep.md"));
+        QCOMPARE(Backend::suggestedFileName(QStringLiteral("   # Indented heading")),
+                 QStringLiteral("Indented heading.md"));
+        QCOMPARE(Backend::suggestedFileName(QStringLiteral("    # Shell comment")),
+                 QStringLiteral("# Shell comment.md"));
         QCOMPARE(Backend::suggestedFileName(QStringLiteral("#NoSpace")), QStringLiteral("#NoSpace.md"));
         QCOMPARE(Backend::suggestedFileName(QStringLiteral("A/B")), QStringLiteral("A-B.md"));
         QCOMPARE(Backend::suggestedFileName(QString()), QStringLiteral("Untitled.md"));

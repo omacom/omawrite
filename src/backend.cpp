@@ -1397,10 +1397,10 @@ int Backend::countWords(const QString &text) {
 }
 
 QString Backend::suggestedFileName(const QString &text) {
-    QString name = text.section(QLatin1Char('\n'), 0, 0).trimmed();
-    // A first line that is an ATX heading ("# Title") names the file after the
-    // title, not after the marker.
-    name.replace(QRegularExpression(QStringLiteral("^#{1,6}\\s+")), QString());
+    QString name = text.section(QLatin1Char('\n'), 0, 0);
+    // Match the heading marker before trimming so indented code keeps its #.
+    name.remove(QRegularExpression(QStringLiteral("^ {0,3}#{1,6}[ \\t]+(?=\\S)")));
+    name = name.trimmed();
     name.replace(QRegularExpression(QStringLiteral("[/\\x00-\\x1f\\x7f]")),
                  QStringLiteral("-"));
     name = name.left(120).trimmed();
