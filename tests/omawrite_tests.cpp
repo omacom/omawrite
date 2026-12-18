@@ -698,6 +698,8 @@ private slots:
         auto *scroll = window->findChild<QQuickItem *>(QStringLiteral("editorScroll"));
         QVERIFY(editor);
         QVERIFY(scroll);
+        auto *reloadButton = window->findChild<QQuickItem *>(QStringLiteral("reloadButton"));
+        QVERIFY(reloadButton);
 
         backend.open(QUrl::fromLocalFile(path));
         QCoreApplication::processEvents();
@@ -708,25 +710,30 @@ private slots:
         scroll->setProperty("contentY", 180);
         QCoreApplication::processEvents();
         QCOMPARE(editor->property("cursorPosition").toInt(), caret);
+        const qreal readingPosition = scroll->property("contentY").toReal();
+        const QRectF caretRect = editor->property("cursorRectangle").toRectF();
+        QVERIFY(editor->y() + caretRect.bottom() < readingPosition);
 
         // The file grows under the caret. Reloading is not a new open.
         QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Append));
         QCOMPARE(file.write("\nextra\n"), qint64(7));
         file.close();
-        backend.reloadFromDisk();
+        QTRY_VERIFY(reloadButton->hasActiveFocus());
+        QTest::keyClick(window, Qt::Key_Return);
         QCoreApplication::processEvents();
         QCOMPARE(editor->property("cursorPosition").toInt(), caret);
-        QVERIFY(scroll->property("contentY").toInt() > 0);
+        QCOMPARE(scroll->property("contentY").toReal(), readingPosition);
         QVERIFY(editor->property("text").toString().endsWith(QStringLiteral("extra\n")));
 
         // A shorter file clamps the caret instead of leaving it past the end.
         QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
         QCOMPARE(file.write("short\n"), qint64(6));
         file.close();
-        backend.reloadFromDisk();
+        QTRY_VERIFY(reloadButton->hasActiveFocus());
+        QTest::keyClick(window, Qt::Key_Return);
         QCoreApplication::processEvents();
         QCOMPARE(editor->property("text").toString(), QStringLiteral("short\n"));
-        QVERIFY(editor->property("cursorPosition").toInt() <= editor->property("length").toInt());
+        QCOMPARE(scroll->property("contentY").toReal(), 0);
         QCOMPARE(editor->property("cursorPosition").toInt(), editor->property("length").toInt());
     }
 
