@@ -997,6 +997,15 @@ bool fileMatchesContents(const QString &path, const QByteArray &contents) {
         && file.error() == QFileDevice::NoError;
 }
 
+// Setting a value flushes the settings file to disk, which is too slow to
+// repeat on every save for a folder that seldom changes.
+void rememberSaveDirectory(const QString &path) {
+    const QString directory = QFileInfo(path).absolutePath();
+    QSettings settings;
+    if (settings.value(lastSaveDirectorySetting).toString() != directory)
+        settings.setValue(lastSaveDirectorySetting, directory);
+}
+
 // Check on the worker so a write left in the queue cannot later overwrite
 // an outside edit made while it waited.
 int writeAutoSave(const QString &path, const QByteArray &contents, const QByteArray &knownContents) {
@@ -1008,16 +1017,10 @@ int writeAutoSave(const QString &path, const QByteArray &contents, const QByteAr
     if (!file.open(QIODevice::WriteOnly | QIODevice::Text))
         return CouldNotOpen;
     file.write(contents);
-    return file.commit() ? Written : CouldNotWrite;
-}
-
-// Setting a value flushes the settings file to disk, which is too slow to
-// repeat on every save for a folder that seldom changes.
-void rememberSaveDirectory(const QUrl &url) {
-    const QString directory = QFileInfo(url.toLocalFile()).absolutePath();
-    QSettings settings;
-    if (settings.value(lastSaveDirectorySetting).toString() != directory)
-        settings.setValue(lastSaveDirectorySetting, directory);
+    if (!file.commit())
+        return CouldNotWrite;
+    rememberSaveDirectory(path);
+    return Written;
 }
 
 } // namespace
@@ -1064,7 +1067,7 @@ void Backend::saveTo(const QUrl &url) {
     m_autoSaveTimer.stop();
     setFileUrl(url);
     watchCurrentFile();
-    rememberSaveDirectory(url);
+    rememberSaveDirectory(url.toLocalFile());
     setModified(false);
     setStatus(tr("Saved %1").arg(fileName()));
     clearRecovery();
@@ -1169,7 +1172,6 @@ void Backend::autoSaveWritten(AutoSaveLanding landing) {
     }
 
     setKnownFileContents(contents, text);
-    rememberSaveDirectory(m_fileUrl);
     // Nothing watched the file between the write landing and now, so a change
     // from outside in that time raised no event. Look before calling the text
     // saved, or closing could drop the only copy of it without a word.
