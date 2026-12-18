@@ -4120,6 +4120,46 @@ private slots:
         QCOMPARE(readFile(path), QByteArray("newer"));
     }
 
+    void preservesAnOutsideEditWhileAutoSaveIsQueued() {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const QString path = directory.filePath(QStringLiteral("queued.md"));
+
+        Backend backend;
+        QScopedPointer<QObject> editor(makeEditor(backend));
+        QVERIFY(editor);
+        backend.saveAs(QUrl::fromLocalFile(path));
+        QSignalSpy externalChangeSpy(&backend, &Backend::externalChangeDetected);
+
+        QThreadPool *pool = QThreadPool::globalInstance();
+        const int maxThreads = pool->maxThreadCount();
+        pool->setMaxThreadCount(1);
+        QSemaphore gate;
+        QSemaphore held;
+        pool->start([&] {
+            held.release();
+            gate.acquire();
+        });
+        const auto restore = qScopeGuard([&] {
+            gate.release();
+            pool->waitForDone();
+            pool->setMaxThreadCount(maxThreads);
+        });
+        held.acquire();
+
+        editor->setProperty("text", QStringLiteral("mine"));
+        QVERIFY(backend.editorTextChanged());
+        backend.autoSave();
+        QVERIFY(backend.m_autoSaveWriting);
+        writeFile(path, "theirs");
+        gate.release();
+
+        QTRY_VERIFY(!backend.m_autoSaveWriting);
+        QCOMPARE(readFile(path), QByteArray("theirs"));
+        QCOMPARE(externalChangeSpy.count(), 1);
+        QVERIFY(backend.modified());
+    }
+
     void noticesAnOutsideChangeMadeAsAnAutoSaveLands() {
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
@@ -4224,6 +4264,9 @@ private slots:
         backend.writeRecovery();
         QVERIFY(backend.m_recoveryWriting);
         backend.discardRecovery();
+        backend.m_recoveryWatcher.waitForFinished();
+        // A crash before the finished signal must not leave a discarded draft.
+        QVERIFY(!QFileInfo::exists(backend.m_recoveryPath));
         QTRY_VERIFY(!backend.m_recoveryWriting);
         QVERIFY(!QFileInfo::exists(backend.m_recoveryPath));
     }

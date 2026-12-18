@@ -217,9 +217,8 @@ private:
     quint64 m_autoSaveRevision = 0;
     // Counts the changes to the document's text.
     quint64 m_textRevision = 0;
-    // Recovery drafts are written the same way. One cleared while it was being
-    // written is removed when the write lands; one asked for meanwhile follows it.
-    QFutureWatcher<void> m_recoveryWatcher;
+    // Publish a background snapshot only if it is still wanted when the write lands.
+    QFutureWatcher<bool> m_recoveryWatcher;
     bool m_recoveryWriting = false;
     bool m_recoveryStale = false;
     bool m_recoveryAgain = false;

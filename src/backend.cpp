@@ -37,6 +37,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <iterator>
 #include <utility>
 
@@ -209,6 +210,7 @@ Backend::Backend(QObject *parent) : QObject(parent) {
             auto lock = std::make_unique<QLockFile>(base + QStringLiteral(".lock"));
             if (lock->tryLock()) {
                 m_recoveryPath = base + QStringLiteral(".json");
+                QFile::remove(m_recoveryPath + QStringLiteral(".pending"));
                 m_recoveryLock = std::move(lock);
                 break;
             }
@@ -233,7 +235,7 @@ Backend::Backend(QObject *parent) : QObject(parent) {
     connect(&m_autoSaveTimer, &QTimer::timeout, this, &Backend::autoSave);
     connect(&m_autoSaveWatcher, &QFutureWatcher<int>::finished, this,
             [this] { autoSaveWritten(AutoSaveLanding::Announced); });
-    connect(&m_recoveryWatcher, &QFutureWatcher<void>::finished, this,
+    connect(&m_recoveryWatcher, &QFutureWatcher<bool>::finished, this,
             &Backend::recoveryWritten);
     // Tools that replace a file by removing it and writing it again leave it
     // briefly missing, so let the burst settle before deciding what happened.
@@ -986,11 +988,21 @@ void Backend::setStatus(const QString &status) {
 
 namespace {
 
-enum WriteOutcome { Written, CouldNotOpen, CouldNotWrite };
+enum WriteOutcome { Written, CouldNotOpen, CouldNotWrite, ChangedOnDisk };
 
-// What saveTo() does to the disk, for an auto-save's worker thread: replace
-// the file through a temporary one, leaving the original untouched on failure.
-int writeFile(const QString &path, const QByteArray &contents) {
+bool fileMatchesContents(const QString &path, const QByteArray &contents) {
+    QFile file(path);
+    return file.open(QIODevice::ReadOnly | QIODevice::Text)
+        && file.readAll() == contents
+        && file.error() == QFileDevice::NoError;
+}
+
+// Check on the worker so a write left in the queue cannot later overwrite
+// an outside edit made while it waited.
+int writeAutoSave(const QString &path, const QByteArray &contents, const QByteArray &knownContents) {
+    if (!fileMatchesContents(path, knownContents))
+        return ChangedOnDisk;
+
     QSaveFile file(path);
     file.setDirectWriteFallback(true);
     if (!file.open(QIODevice::WriteOnly | QIODevice::Text))
@@ -1091,20 +1103,12 @@ void Backend::autoSave() {
     if (!m_modified || !m_fileUrl.isLocalFile() || m_autoSaveSuspended || m_autoSaveHeld)
         return;
 
-    // Never write over a version we have not seen. The watcher normally
-    // catches outside edits first, but it can miss some (or fire late), so
-    // check the file itself right before replacing it.
-    const bool exists = QFileInfo::exists(m_fileUrl.toLocalFile());
     if (!m_hasKnownFileContents) {
         // A removed file, a new one not yet saved, or a recovered draft whose
         // file was gone waits for an explicit save rather than being created.
         suspendAutoSave();
-        if (exists)
+        if (QFileInfo::exists(m_fileUrl.toLocalFile()))
             emit externalChangeDetected(false, m_modified);
-        return;
-    }
-    if (!diskMatchesKnownContents()) {
-        reportExternalChange(!exists);
         return;
     }
 
@@ -1119,7 +1123,8 @@ void Backend::autoSave() {
     // our own write is not classified as external.
     unwatchFiles();
     m_autoSaveWatcher.setFuture(
-        QtConcurrent::run(writeFile, m_fileUrl.toLocalFile(), m_autoSaveContents));
+        QtConcurrent::run(writeAutoSave, m_fileUrl.toLocalFile(), m_autoSaveContents,
+                          m_lastKnownFileContents));
 }
 
 void Backend::finishPendingAutoSave() {
@@ -1146,6 +1151,13 @@ void Backend::autoSaveWritten(AutoSaveLanding landing) {
     const QString text = std::exchange(m_autoSaveText, {});
 
     watchCurrentFile();
+    if (outcome == ChangedOnDisk) {
+        if (m_modified)
+            scheduleRecovery();
+        if (landing != AutoSaveLanding::Superseded)
+            reportExternalChange(m_fileMissing);
+        return;
+    }
     if (outcome != Written) {
         setStatus((outcome == CouldNotOpen ? tr("Could not save %1.")
                                            : tr("Could not write %1.")).arg(fileName()));
@@ -1204,11 +1216,8 @@ void Backend::suspendAutoSave() {
 // Whether the file still holds what we last read or wrote, read as open()
 // reads it so carriage returns compare equal.
 bool Backend::diskMatchesKnownContents() const {
-    if (!m_hasKnownFileContents)
-        return false;
-    QFile file(m_fileUrl.toLocalFile());
-    return file.open(QIODevice::ReadOnly | QIODevice::Text)
-        && file.readAll() == m_lastKnownFileContents;
+    return m_hasKnownFileContents
+        && fileMatchesContents(m_fileUrl.toLocalFile(), m_lastKnownFileContents);
 }
 
 void Backend::reportExternalChange(bool deleted) {
@@ -1235,8 +1244,7 @@ void Backend::clearKnownFileContents() {
 void Backend::writeRecovery() {
     if (!m_modified)
         return;
-    const QString path = m_recoveryPath;
-    if (path.isEmpty())
+    if (m_recoveryPath.isEmpty())
         return;
     if (m_recoveryWriting) {
         m_recoveryAgain = true;
@@ -1244,17 +1252,19 @@ void Backend::writeRecovery() {
     }
     m_recoveryWriting = true;
     m_recoveryStale = false;
+    const QString path = m_recoveryPath + QStringLiteral(".pending");
     const QString fileUrl = m_fileUrl.toString();
     const QString text = currentDocumentText();
     m_recoveryWatcher.setFuture(QtConcurrent::run([path, fileUrl, text] {
         QDir().mkpath(QFileInfo(path).absolutePath());
         QSaveFile file(path);
         if (!file.open(QIODevice::WriteOnly))
-            return;
+            return false;
+        file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
         const QJsonObject recovery{{QStringLiteral("fileUrl"), fileUrl},
                                    {QStringLiteral("text"), text}};
         file.write(QJsonDocument(recovery).toJson(QJsonDocument::Compact));
-        file.commit();
+        return file.commit();
     }));
 }
 
@@ -1262,9 +1272,12 @@ void Backend::recoveryWritten() {
     if (!m_recoveryWriting || !m_recoveryWatcher.future().isFinished())
         return;
     m_recoveryWriting = false;
-    if (m_recoveryStale) {
-        m_recoveryStale = false;
-        QFile::remove(m_recoveryPath);
+    // Publish only on the GUI thread, where a clear cannot race the rename.
+    const QString pending = m_recoveryPath + QStringLiteral(".pending");
+    if (m_recoveryStale || !m_recoveryWatcher.result()
+        || std::rename(QFile::encodeName(pending).constData(),
+                       QFile::encodeName(m_recoveryPath).constData()) != 0) {
+        QFile::remove(pending);
     }
     if (m_recoveryAgain) {
         m_recoveryAgain = false;
@@ -1304,7 +1317,7 @@ void Backend::restoreRecovery() {
 void Backend::clearRecovery() {
     m_recoveryTimer.stop();
     m_recoveryAgain = false;
-    // A draft still being written would outlive this; drop it when it lands.
+    // An in-flight snapshot must stay unpublished even if its write succeeds.
     m_recoveryStale = m_recoveryWriting;
     QFile::remove(m_recoveryPath);
 }
