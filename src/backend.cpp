@@ -37,7 +37,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <iterator>
+#include <utility>
 
 #include "markdownhighlighter.h"
 
@@ -208,6 +210,7 @@ Backend::Backend(QObject *parent) : QObject(parent) {
             auto lock = std::make_unique<QLockFile>(base + QStringLiteral(".lock"));
             if (lock->tryLock()) {
                 m_recoveryPath = base + QStringLiteral(".json");
+                QFile::remove(m_recoveryPath + QStringLiteral(".pending"));
                 m_recoveryLock = std::move(lock);
                 break;
             }
@@ -230,6 +233,10 @@ Backend::Backend(QObject *parent) : QObject(parent) {
     m_autoSaveTimer.setSingleShot(true);
     m_autoSaveTimer.setInterval(500);
     connect(&m_autoSaveTimer, &QTimer::timeout, this, &Backend::autoSave);
+    connect(&m_autoSaveWatcher, &QFutureWatcher<int>::finished, this,
+            [this] { autoSaveWritten(AutoSaveLanding::Announced); });
+    connect(&m_recoveryWatcher, &QFutureWatcher<bool>::finished, this,
+            &Backend::recoveryWritten);
     // Tools that replace a file by removing it and writing it again leave it
     // briefly missing, so let the burst settle before deciding what happened.
     m_fileCheckTimer.setSingleShot(true);
@@ -256,7 +263,16 @@ Backend::Backend(QObject *parent) : QObject(parent) {
             qOverload<>(&QTimer::start));
 }
 
-Backend::~Backend() = default;
+Backend::~Backend() {
+    // Let the writes under way land, so the next start finds what this one
+    // left. The document is gone by now, so no newer draft can follow.
+    finishPendingAutoSave();
+    m_recoveryAgain = false;
+    if (m_recoveryWriting) {
+        m_recoveryWatcher.waitForFinished();
+        recoveryWritten();
+    }
+}
 
 void Backend::setParentWindow(QWindow *window) {
     m_parentWindow = window;
@@ -386,6 +402,7 @@ QString Backend::suggestedOpenDirectory() const {
 }
 
 void Backend::open(const QUrl &url) {
+    awaitAutoSave(AutoSaveLanding::Superseded);
     if (!url.isLocalFile()) {
         setStatus(tr("Only local files can be opened."));
         return;
@@ -441,6 +458,7 @@ void Backend::saveAs(const QUrl &url) {
 }
 
 void Backend::discardRecovery() {
+    awaitAutoSave(AutoSaveLanding::Superseded);
     clearRecovery();
     // Discarded changes must never reach the file, even if the open or close
     // that follows fails and leaves them in the editor. Opening a file or an
@@ -452,6 +470,7 @@ void Backend::discardRecovery() {
 // starts a blank document that the first save writes to that path. Opening
 // from the file picker or reloading still requires the file to be there.
 void Backend::openOrStartFile(const QUrl &requestedUrl) {
+    awaitAutoSave(AutoSaveLanding::Superseded);
     // A relative path names a file in the directory Omawrite was started
     // from; a recovery draft must not resolve it against another one later.
     const QFileInfo info(requestedUrl.toLocalFile());
@@ -485,6 +504,7 @@ void Backend::reloadFromDisk() {
 }
 
 void Backend::keepExternalVersion() {
+    awaitAutoSave(AutoSaveLanding::Superseded);
     QFile file(m_fileUrl.toLocalFile());
     if (file.open(QIODevice::ReadOnly)) {
         const DecodedFile decoded = decodeFileContents(file.readAll());
@@ -606,6 +626,7 @@ bool Backend::editorTextChanged() {
     if (text == m_lastDocumentText)
         return false;
     m_lastDocumentText = text;
+    ++m_textRevision;
 
     reapplyTypographyToChange();
 
@@ -932,6 +953,7 @@ void Backend::loadDocumentText(const QString &text) {
     cursor.endEditBlock();
     m_document->setUndoRedoEnabled(undoEnabled);
     m_lastDocumentText = text;
+    ++m_textRevision;
     m_loading = false;
 
     m_wordCountTimer.stop();
@@ -964,7 +986,48 @@ void Backend::setStatus(const QString &status) {
     emit statusChanged();
 }
 
+namespace {
+
+enum WriteOutcome { Written, CouldNotOpen, CouldNotWrite, ChangedOnDisk };
+
+bool fileMatchesContents(const QString &path, const QByteArray &contents) {
+    QFile file(path);
+    return file.open(QIODevice::ReadOnly | QIODevice::Text)
+        && file.readAll() == contents
+        && file.error() == QFileDevice::NoError;
+}
+
+// Setting a value flushes the settings file to disk, which is too slow to
+// repeat on every save for a folder that seldom changes.
+void rememberSaveDirectory(const QString &path) {
+    const QString directory = QFileInfo(path).absolutePath();
+    QSettings settings;
+    if (settings.value(lastSaveDirectorySetting).toString() != directory)
+        settings.setValue(lastSaveDirectorySetting, directory);
+}
+
+// Check on the worker so a write left in the queue cannot later overwrite
+// an outside edit made while it waited.
+int writeAutoSave(const QString &path, const QByteArray &contents, const QByteArray &knownContents) {
+    if (!fileMatchesContents(path, knownContents))
+        return ChangedOnDisk;
+
+    QSaveFile file(path);
+    file.setDirectWriteFallback(true);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Text))
+        return CouldNotOpen;
+    file.write(contents);
+    if (!file.commit())
+        return CouldNotWrite;
+    rememberSaveDirectory(path);
+    return Written;
+}
+
+} // namespace
+
 void Backend::saveTo(const QUrl &url) {
+    // An auto-save still being written must not land on top of this save.
+    awaitAutoSave(AutoSaveLanding::Superseded);
     if (!url.isLocalFile()) {
         setStatus(tr("Only local files can be saved."));
         emit saveFailed();
@@ -1004,8 +1067,7 @@ void Backend::saveTo(const QUrl &url) {
     m_autoSaveTimer.stop();
     setFileUrl(url);
     watchCurrentFile();
-    QSettings().setValue(lastSaveDirectorySetting,
-                         QFileInfo(url.toLocalFile()).absolutePath());
+    rememberSaveDirectory(url.toLocalFile());
     setModified(false);
     setStatus(tr("Saved %1").arg(fileName()));
     clearRecovery();
@@ -1026,6 +1088,9 @@ void Backend::scheduleAutoSave() {
 }
 
 void Backend::holdAutoSave(bool held) {
+    // A write that began before the hold is already replacing the file.
+    if (held)
+        finishPendingAutoSave();
     m_autoSaveHeld = held;
     if (held)
         m_autoSaveTimer.stop();
@@ -1034,27 +1099,114 @@ void Backend::holdAutoSave(bool held) {
 }
 
 void Backend::autoSave() {
+    // One write at a time. The one under way schedules another when it lands
+    // if the text has moved on by then.
+    if (m_autoSaveWriting)
+        return;
     if (!m_modified || !m_fileUrl.isLocalFile() || m_autoSaveSuspended || m_autoSaveHeld)
         return;
 
-    // Never write over a version we have not seen. The watcher normally
-    // catches outside edits first, but it can miss some (or fire late), so
-    // check the file itself right before replacing it.
-    const bool exists = QFileInfo::exists(m_fileUrl.toLocalFile());
     if (!m_hasKnownFileContents) {
         // A removed file, a new one not yet saved, or a recovered draft whose
         // file was gone waits for an explicit save rather than being created.
         suspendAutoSave();
-        if (exists)
+        if (QFileInfo::exists(m_fileUrl.toLocalFile()))
             emit externalChangeDetected(false, m_modified);
         return;
     }
-    if (!diskMatchesKnownContents()) {
-        reportExternalChange(!exists);
+
+    m_autoSaveText = currentDocumentText();
+    m_autoSaveContents = m_autoSaveText.toUtf8();
+    m_autoSaveRevision = m_textRevision;
+    m_autoSaveWriting = true;
+    // The write stands in for the recovery draft, which is scheduled again
+    // should it fail.
+    m_recoveryTimer.stop();
+    // The write replaces the file. Stop watching the old inode before that so
+    // our own write is not classified as external.
+    unwatchFiles();
+    m_autoSaveWatcher.setFuture(
+        QtConcurrent::run(writeAutoSave, m_fileUrl.toLocalFile(), m_autoSaveContents,
+                          m_lastKnownFileContents));
+}
+
+void Backend::finishPendingAutoSave() {
+    awaitAutoSave(AutoSaveLanding::Awaited);
+}
+
+void Backend::awaitAutoSave(AutoSaveLanding landing) {
+    if (!m_autoSaveWriting)
+        return;
+    m_autoSaveWatcher.waitForFinished();
+    autoSaveWritten(landing);
+}
+
+void Backend::autoSaveWritten(AutoSaveLanding landing) {
+    // Whoever waited for the write is in the middle of something of its own,
+    // which the save signals are not about.
+    const bool announce = landing == AutoSaveLanding::Announced;
+    // A write already taken in by awaitAutoSave() reports in again here.
+    if (!m_autoSaveWriting || !m_autoSaveWatcher.future().isFinished())
+        return;
+    m_autoSaveWriting = false;
+    const int outcome = m_autoSaveWatcher.result();
+    const QByteArray contents = std::exchange(m_autoSaveContents, {});
+    const QString text = std::exchange(m_autoSaveText, {});
+
+    watchCurrentFile();
+    if (outcome == ChangedOnDisk) {
+        if (m_modified)
+            scheduleRecovery();
+        if (landing != AutoSaveLanding::Superseded)
+            reportExternalChange(m_fileMissing);
+        return;
+    }
+    if (outcome != Written) {
+        setStatus((outcome == CouldNotOpen ? tr("Could not save %1.")
+                                           : tr("Could not write %1.")).arg(fileName()));
+        if (m_modified)
+            scheduleRecovery();
+        if (announce)
+            emit saveFailed();
         return;
     }
 
-    saveTo(m_fileUrl);
+    setKnownFileContents(contents, text);
+    // Nothing watched the file between the write landing and now, so a change
+    // from outside in that time raised no event. Look before calling the text
+    // saved, or closing could drop the only copy of it without a word.
+    const bool textAsWritten = m_textRevision == m_autoSaveRevision
+        || m_lastDocumentText == text;
+    if (landing != AutoSaveLanding::Superseded && !diskMatchesKnownContents()) {
+        // Text undone meanwhile to what the file held before the write is
+        // in no file now, so it is unsaved like any other.
+        if (!textAsWritten && !m_modified) {
+            setModified(true);
+            setStatus(QString());
+        }
+        if (m_modified)
+            scheduleRecovery();
+        reportExternalChange(m_fileMissing);
+        return;
+    }
+    if (textAsWritten) {
+        m_autoSaveTimer.stop();
+        setModified(false);
+        setStatus(tr("Saved %1").arg(fileName()));
+        clearRecovery();
+    } else {
+        // The writer went on typing while the file was being written. Text
+        // that went back to what the file held before is unsaved again.
+        if (!m_modified) {
+            setModified(true);
+            setStatus(QString());
+            scheduleRecovery();
+        }
+        if (!m_autoSaveTimer.isActive())
+            scheduleAutoSave();
+    }
+    if (announce)
+        emit saveSucceeded();
 }
 
 void Backend::suspendAutoSave() {
@@ -1066,11 +1218,8 @@ void Backend::suspendAutoSave() {
 // Whether the file still holds what we last read or wrote, read as open()
 // reads it so carriage returns compare equal.
 bool Backend::diskMatchesKnownContents() const {
-    if (!m_hasKnownFileContents)
-        return false;
-    QFile file(m_fileUrl.toLocalFile());
-    return file.open(QIODevice::ReadOnly | QIODevice::Text)
-        && file.readAll() == m_lastKnownFileContents;
+    return m_hasKnownFileContents
+        && fileMatchesContents(m_fileUrl.toLocalFile(), m_lastKnownFileContents);
 }
 
 void Backend::reportExternalChange(bool deleted) {
@@ -1097,17 +1246,45 @@ void Backend::clearKnownFileContents() {
 void Backend::writeRecovery() {
     if (!m_modified)
         return;
-    const QString path = m_recoveryPath;
-    if (path.isEmpty())
+    if (m_recoveryPath.isEmpty())
         return;
-    QDir().mkpath(QFileInfo(path).absolutePath());
-    QSaveFile file(path);
-    if (!file.open(QIODevice::WriteOnly))
+    if (m_recoveryWriting) {
+        m_recoveryAgain = true;
         return;
-    const QJsonObject recovery{{QStringLiteral("fileUrl"), m_fileUrl.toString()},
-                               {QStringLiteral("text"), currentDocumentText()}};
-    file.write(QJsonDocument(recovery).toJson(QJsonDocument::Compact));
-    file.commit();
+    }
+    m_recoveryWriting = true;
+    m_recoveryStale = false;
+    const QString path = m_recoveryPath + QStringLiteral(".pending");
+    const QString fileUrl = m_fileUrl.toString();
+    const QString text = currentDocumentText();
+    m_recoveryWatcher.setFuture(QtConcurrent::run([path, fileUrl, text] {
+        QDir().mkpath(QFileInfo(path).absolutePath());
+        QSaveFile file(path);
+        if (!file.open(QIODevice::WriteOnly))
+            return false;
+        file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+        const QJsonObject recovery{{QStringLiteral("fileUrl"), fileUrl},
+                                   {QStringLiteral("text"), text}};
+        file.write(QJsonDocument(recovery).toJson(QJsonDocument::Compact));
+        return file.commit();
+    }));
+}
+
+void Backend::recoveryWritten() {
+    if (!m_recoveryWriting || !m_recoveryWatcher.future().isFinished())
+        return;
+    m_recoveryWriting = false;
+    // Publish only on the GUI thread, where a clear cannot race the rename.
+    const QString pending = m_recoveryPath + QStringLiteral(".pending");
+    if (m_recoveryStale || !m_recoveryWatcher.result()
+        || std::rename(QFile::encodeName(pending).constData(),
+                       QFile::encodeName(m_recoveryPath).constData()) != 0) {
+        QFile::remove(pending);
+    }
+    if (m_recoveryAgain) {
+        m_recoveryAgain = false;
+        writeRecovery();
+    }
 }
 
 void Backend::restoreRecovery() {
@@ -1141,6 +1318,9 @@ void Backend::restoreRecovery() {
 
 void Backend::clearRecovery() {
     m_recoveryTimer.stop();
+    m_recoveryAgain = false;
+    // An in-flight snapshot must stay unpublished even if its write succeeds.
+    m_recoveryStale = m_recoveryWriting;
     QFile::remove(m_recoveryPath);
 }
 
@@ -1166,6 +1346,9 @@ void Backend::watchCurrentFile() {
 }
 
 void Backend::checkWatchedFile() {
+    // Our own write is replacing the file; it watches the file again itself.
+    if (m_autoSaveWriting)
+        return;
     // Atomic saves replace the watched inode, which drops it from the
     // watcher, so re-arm it either way. Our own save is not an outside edit.
     const bool wasMissing = m_fileMissing;

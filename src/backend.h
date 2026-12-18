@@ -90,6 +90,9 @@ public:
     Q_INVOKABLE void decreaseTextSize();
     Q_INVOKABLE void resetTextSize();
     Q_INVOKABLE void holdAutoSave(bool held);
+    // Waits for an auto-save still being written, so that whatever comes next
+    // (a close, an open, an explicit save) sees how it ended.
+    Q_INVOKABLE void finishPendingAutoSave();
     Q_INVOKABLE void printDocument();
     Q_INVOKABLE void copyAsHtml();
     Q_INVOKABLE void newWindow();
@@ -148,8 +151,15 @@ private:
     void reapplyTypographyToChange();
     void scheduleRecovery();
     void writeRecovery();
+    void recoveryWritten();
     void scheduleAutoSave();
     void autoSave();
+    // How a finished auto-save is taken in: on its own; by a caller that waited
+    // for it; or by one that is about to replace what it wrote, and so has no
+    // use for a look at the file.
+    enum class AutoSaveLanding { Announced, Awaited, Superseded };
+    void awaitAutoSave(AutoSaveLanding landing);
+    void autoSaveWritten(AutoSaveLanding landing);
     void suspendAutoSave();
     void restoreRecovery();
     void clearRecovery();
@@ -197,6 +207,21 @@ private:
     bool m_hasKnownFileContents = false;
     bool m_autoSaveSuspended = false;
     bool m_autoSaveHeld = false;
+    // Flushing even a small file to disk can take long enough to stall typing,
+    // so an auto-save writes on a worker thread. These hold what the write
+    // under way was given, and the text revision it was taken at.
+    QFutureWatcher<int> m_autoSaveWatcher;
+    bool m_autoSaveWriting = false;
+    QByteArray m_autoSaveContents;
+    QString m_autoSaveText;
+    quint64 m_autoSaveRevision = 0;
+    // Counts the changes to the document's text.
+    quint64 m_textRevision = 0;
+    // Publish a background snapshot only if it is still wanted when the write lands.
+    QFutureWatcher<bool> m_recoveryWatcher;
+    bool m_recoveryWriting = false;
+    bool m_recoveryStale = false;
+    bool m_recoveryAgain = false;
     QString m_recoveryPath;
     std::unique_ptr<QLockFile> m_recoveryLock;
 
