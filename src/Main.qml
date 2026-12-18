@@ -13,6 +13,8 @@ ApplicationWindow {
     minimumHeight: 520
     visible: true
     title: (backend.modified ? "* " : "") + backend.fileName + " - " + qsTr("Write")
+    property int openPlacement: 0
+    property var viewBeforeReload: null
 
     readonly property bool darkMode: backend.darkMode
     readonly property color pageColor: backend.themeBackground
@@ -324,10 +326,20 @@ ApplicationWindow {
                 win.completePendingAction();
         }
 
-        // Inserting the file leaves the caret at its end; start at the top.
         function onFileOpened() {
-            editor.cursorPosition = 0;
-            editorFlick.scrollTo(0);
+            var view = win.viewBeforeReload;
+            var token = ++win.openPlacement;
+            function place() {
+                if (token !== win.openPlacement)
+                    return;
+                // Assigning an unchanged cursor position can leave a selection.
+                editor.deselect();
+                editor.cursorPosition = view ? Math.min(view.caret, editor.length) : 0;
+                editorFlick.scrollTo(view ? editorFlick.clampContentY(view.scroll) : 0);
+            }
+            place();
+            // Qt can update the cursor rectangle and scroll after the load.
+            Qt.callLater(place);
             if (win.searchOpen) {
                 win.searchMatchIndex = -1;
                 win.updateSearch(false);
@@ -419,7 +431,11 @@ ApplicationWindow {
         containerHeight: win.height
 
         onKeepRequested: backend.keepExternalVersion()
-        onReloadRequested: backend.reloadFromDisk()
+        onReloadRequested: {
+            win.viewBeforeReload = { caret: editor.cursorPosition, scroll: editorFlick.contentY };
+            backend.reloadFromDisk();
+            win.viewBeforeReload = null;
+        }
     }
 
     ShortcutsDialog {
