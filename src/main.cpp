@@ -6,13 +6,28 @@
 #include <QQmlContext>
 #include <QQmlError>
 #include <QQuickStyle>
+#include <QQuickWindow>
+#include <QScreen>
+#include <QSGRendererInterface>
 #include <QUrl>
 #include <QWindow>
 #include <QFile>
 
+#include <cmath>
+
+#if defined(__GLIBC__)
+#include <malloc.h>
+#endif
+
+#if defined(Q_OS_LINUX)
+#include <cstdlib>
+#include <unistd.h>
+#endif
+
 #include "backend.h"
 #include "cli.h"
 #include "portalfilepicker.h"
+#include "rendererpolicy.h"
 #include "systemtheme.h"
 #include "translator.h"
 
@@ -21,7 +36,54 @@ int main(int argc, char *argv[]) {
     if (const std::optional<int> exitCode = Cli::handleArguments(argc, argv))
         return *exitCode;
 
+#if defined(__GLIBC__)
+    // Keep large temporary document buffers (file load, word count, recovery,
+    // search) on direct mmap/munmap rather than letting glibc's dynamic
+    // threshold trap freed multi-megabyte buffers inside the main heap arena.
+    mallopt(M_MMAP_THRESHOLD, 256 * 1024);
+#endif
+
+    const RendererPolicy::Environment renderEnv{
+        qgetenv("__GLX_VENDOR_LIBRARY_NAME"),
+        qgetenv("WAYLAND_DISPLAY"),
+        qgetenv("QT_QPA_PLATFORM"),
+        RendererPolicy::platformArgument(argc, argv),
+        qgetenv("QT_QUICK_BACKEND"),
+        qgetenv("QSG_RHI_BACKEND"),
+        qEnvironmentVariableIsSet("OMAWRITE_GLX_CLEANED"),
+    };
+
+#if defined(Q_OS_LINUX)
+    // On Wayland, Qt uses EGL rather than GLX, but __GLX_VENDOR_LIBRARY_NAME
+    // triggers libGLX's ELF constructor to preload ~40 MB of GPU driver
+    // libraries before main(). Re-exec once without it.
+    if (RendererPolicy::shouldCleanGlxVendor(renderEnv)) {
+        unsetenv("__GLX_VENDOR_LIBRARY_NAME");
+        setenv("OMAWRITE_GLX_CLEANED", "1", 1);
+        execv("/proc/self/exe", argv);
+    }
+#endif
+
     QApplication app(argc, argv);
+
+    QList<RendererPolicy::Display> displays;
+    const QList<QScreen *> screens = app.screens();
+    displays.reserve(screens.size());
+    for (const QScreen *screen : screens) {
+        if (!screen)
+            continue;
+        const qreal dpr = screen->devicePixelRatio();
+        displays.append({
+            screen->refreshRate(),
+            qRound(screen->size().width() * dpr),
+            qRound(screen->size().height() * dpr),
+            dpr,
+        });
+    }
+    if (RendererPolicy::shouldUseSoftwareRenderer(
+            renderEnv, RendererPolicy::systemTotalMemoryBytes(), displays)) {
+        QQuickWindow::setGraphicsApi(QSGRendererInterface::Software);
+    }
     app.setApplicationName(QStringLiteral("omawrite"));
     app.setDesktopFileName(QStringLiteral("omawrite"));
     app.setWindowIcon(QIcon::fromTheme(QStringLiteral("omawrite")));

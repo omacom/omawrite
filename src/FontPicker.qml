@@ -6,6 +6,7 @@ Popup {
     id: picker
 
     property var fonts: []
+    property bool active: false
     property string currentFont
     property string defaultFont
     property real textScale: 1
@@ -36,22 +37,28 @@ Popup {
         close();
     }
 
-    // Shrink to fit when a filter leaves only a few fonts.
+    // Shrink to fit when a filter leaves only a few fonts. Compute directly
+    // from the row count rather than fontList.contentHeight so height is exact
+    // immediately when active flips true and avoids a height/contentHeight loop.
     readonly property real headerHeight: scaledSize(34) + 13
     height: Math.min(maximumHeight, topPadding + bottomPadding + headerHeight
-                     + Math.max(scaledSize(36), fontList.contentHeight))
+                     + Math.max(scaledSize(36), filteredFonts.length * scaledSize(36)))
 
     modal: false
     focus: true
     padding: 8
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
-    Material.elevation: 8
 
     onAboutToShow: {
+        active = true;
         filterField.text = "";
         fontList.currentIndex = Math.max(0, fonts.indexOf(currentFont));
         fontList.positionViewAtIndex(fontList.currentIndex, ListView.Center);
         filterField.forceActiveFocus();
+    }
+
+    onClosed: {
+        active = false;
     }
 
     background: Rectangle {
@@ -108,7 +115,8 @@ Popup {
             width: parent.width
             height: picker.availableHeight - picker.headerHeight
             clip: true
-            model: picker.filteredFonts
+            model: picker.active ? picker.filteredFonts : []
+            cacheBuffer: 0
             boundsBehavior: Flickable.StopAtBounds
             highlightMoveDuration: 0
             ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }

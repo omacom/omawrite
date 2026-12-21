@@ -48,7 +48,7 @@ ApplicationWindow {
     property bool awaitingPendingSave: false
     property int lastWindowVisibility: Window.Windowed
 
-    onVisibilityChanged: {
+    onVisibilityChanged: function(visibility) {
         if (visibility !== Window.Hidden && visibility !== Window.Minimized)
             lastWindowVisibility = visibility;
     }
@@ -703,9 +703,14 @@ ApplicationWindow {
                 onFontChanged: backend.documentFontChanged()
 
                 // The document's own characters, where `text` turns non-breaking
-                // spaces into spaces; read this for text that is written back.
+                // spaces into spaces; read only the needed range to avoid
+                // copying the whole document into the JS heap.
                 function rawText() {
                     return backend.documentText();
+                }
+
+                function rawTextRange(start, end) {
+                    return backend.textRange(start, end);
                 }
 
                 // One edit command, so a single undo takes the change back.
@@ -727,7 +732,7 @@ ApplicationWindow {
                     forceActiveFocus();
                     var start = selectionStart;
                     var end = selectionEnd;
-                    var selected = rawText().slice(start, end);
+                    var selected = rawTextRange(start, end);
                     var url = backend.clipboardUrl();
                     var label = selected.length > 0 ? selected : qsTr("link text");
                     var markdown = markdownLink(label, url.length > 0 ? url : "https://");
@@ -751,14 +756,13 @@ ApplicationWindow {
                     }
                     var start = selectionStart;
                     var end = selectionEnd;
-                    var docText = text;
-                    var lineStart = start > 0 ? docText.lastIndexOf("\n", start - 1) + 1 : 0;
+                    var lineStart = backend.lineStart(start);
                     if (backend.insideFence(start)) {
                         replaceSelectionWith("\n");
                         return;
                     }
                     // Raw, as its indentation is copied onto the next line.
-                    var line = rawText().slice(lineStart, start);
+                    var line = rawTextRange(lineStart, start);
                     var match = line.match(/^(\s*)([-+*]|\d+[.)]|>+)\s+(.*)$/);
                     if (match) {
                         if (match[3].length === 0) {
@@ -777,10 +781,9 @@ ApplicationWindow {
                     // that break would only be a gap nobody asked for.
                     // The break lands on what the selection leaves behind, which
                     // is not the caret's line when it was dragged right to left.
-                    var head = docText.slice(lineStart, start);
-                    var lineEnd = docText.indexOf("\n", end);
-                    var rest = lineEnd < 0 ? docText.slice(end)
-                                           : docText.slice(end, lineEnd);
+                    var head = getText(lineStart, start);
+                    var lineEnd = backend.lineEnd(end);
+                    var rest = getText(end, lineEnd);
                     if (/^\s*$/.test(head) && /^\s*$/.test(rest)) {
                         replaceSelectionWith("\n");
                         return;
@@ -806,15 +809,11 @@ ApplicationWindow {
                     };
 
                     // A selection that ends at the start of a line leaves it be.
-                    // lastIndexOf would read -1 as 0, a newline right there.
-                    var docText = text;
-                    var start = selectionStart > 0 ? docText.lastIndexOf("\n", selectionStart - 1) + 1 : 0;
-                    var end = docText.indexOf("\n", Math.max(start, selectionEnd - 1));
-                    if (end < 0)
-                        end = docText.length;
+                    var start = backend.lineStart(selectionStart);
+                    var end = backend.lineEnd(Math.max(start, selectionEnd - 1));
                     // A line separator breaks a line on screen as a newline does,
                     // and each line keeps the one it had.
-                    var parts = rawText().slice(start, end).split(/(\n|\u2028)/);
+                    var parts = rawTextRange(start, end).split(/(\n|\u2028)/);
                     var lines = parts.filter(function(part, i) { return i % 2 === 0; });
                     // The selection starts at an item and holds only lines that
                     // belong to one: other items, blanks, and indented lines.
@@ -881,7 +880,7 @@ ApplicationWindow {
                     if (url === "")
                         return false;
 
-                    var selected = rawText().slice(start, end);
+                    var selected = rawTextRange(start, end);
                     var leading = selected.match(/^\s*/)[0];
                     var trailing = selected.match(/\s*$/)[0];
                     var linkText = selected.slice(leading.length,
@@ -931,10 +930,8 @@ ApplicationWindow {
                         return false;
 
                     var start = cursorPosition - 2;
-                    var docText = text;
-                    var lineEnd = docText.indexOf("\n", cursorPosition);
-                    var line = lineEnd < 0 ? docText.slice(cursorPosition)
-                                           : docText.slice(cursorPosition, lineEnd);
+                    var lineEnd = backend.lineEnd(cursorPosition);
+                    var line = getText(cursorPosition, lineEnd);
                     // Something on the caret's line and the pair above it is a
                     // paragraph break and nothing else, either the one Return
                     // wrote to end a paragraph or the one the writer is now
@@ -945,8 +942,8 @@ ApplicationWindow {
                         // already in the document. Above a blank line Return
                         // writes a single break too, and so wrote neither of
                         // these.
-                        var aboveStart = start > 0 ? docText.lastIndexOf("\n", start - 1) + 1 : 0;
-                        var above = docText.slice(aboveStart, start);
+                        var aboveStart = start > 0 ? backend.lineStart(start) : 0;
+                        var above = getText(aboveStart, start);
                         if (/^\s*$/.test(above))
                             return false;
                         // Past that the two Returns leave the same text and the
@@ -955,13 +952,12 @@ ApplicationWindow {
                         // standing: both breaks go only while a blank line of
                         // it survives them. The end of the document below the
                         // caret leaves it none...
-                        if (lineEnd < 0)
+                        if (lineEnd >= length)
                             return false;
                         // ...and so does the next paragraph, which the pair
                         // would otherwise be pulled up against.
-                        var belowEnd = docText.indexOf("\n", lineEnd + 1);
-                        var below = belowEnd < 0 ? docText.slice(lineEnd + 1)
-                                                 : docText.slice(lineEnd + 1, belowEnd);
+                        var belowEnd = backend.lineEnd(lineEnd + 1);
+                        var below = getText(lineEnd + 1, belowEnd);
                         if (!/^\s*$/.test(below))
                             return false;
                     }
@@ -1173,7 +1169,7 @@ ApplicationWindow {
             y: -height - 10
             width: win.scaledSize(320)
             maximumHeight: Math.min(win.scaledSize(440), win.height - 80)
-            fonts: backend.availableFonts
+            fonts: fontPicker.active ? backend.availableFonts : []
             currentFont: backend.editorFont
             defaultFont: "IBM Plex Mono"
             textScale: win.textScale
@@ -1212,7 +1208,6 @@ ApplicationWindow {
             rightPadding: 8
             topPadding: 0
             bottomPadding: 0
-            Material.elevation: 8
             // Reaches here from either field or the buttons beside them.
             Keys.onEscapePressed: function(event) {
                 win.closeSearch();
@@ -1302,11 +1297,16 @@ ApplicationWindow {
                     font.pixelSize: win.scaledSize(16)
                 }
 
-                Button {
+                SquareDialogButton {
                     id: replaceCurrentButton
                     objectName: "replaceButton"
                     visible: win.replaceOpen
                     text: qsTr("Replace")
+                    darkMode: win.darkMode
+                    textScale: win.textScale
+                    labelColor: win.textColor
+                    activeColor: backend.themeAccent
+                    activeLabelColor: backend.themeAccentForeground
                     onClicked: {
                         win.flushSearch();
                         if (win.searchMatchIndex < 0) return;
@@ -1328,10 +1328,15 @@ ApplicationWindow {
                     }
                 }
 
-                Button {
+                SquareDialogButton {
                     objectName: "replaceAllButton"
                     visible: win.replaceOpen
                     text: qsTr("All")
+                    darkMode: win.darkMode
+                    textScale: win.textScale
+                    labelColor: win.textColor
+                    activeColor: backend.themeAccent
+                    activeLabelColor: backend.themeAccentForeground
                     onClicked: {
                         win.flushSearch();
                         var query = searchField.text;

@@ -58,6 +58,7 @@ public:
     // as one. Folding keeps one UTF-16 unit per unit, so offsets and lengths
     // are the text's own.
     static QList<int> findMatches(const QString &text, const QString &query);
+    static QList<int> findMatches(const QTextDocument *document, const QString &query);
 
 protected:
     void highlightBlock(const QString &text) override;

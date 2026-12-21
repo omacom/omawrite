@@ -42,6 +42,9 @@ function replaceRange(editor, rangeStart, rangeEnd, replacement,
 // plain (and steps back in on a second press); anywhere else in it the span
 // comes off.
 function toggleWrap(editor, marker, span) {
+    var getSlice = editor.rawTextRange
+        ? function(a, b) { return editor.rawTextRange(a, b); }
+        : function(a, b) { return editor.rawText().slice(a, b); };
     var start = editor.selectionStart;
     var end = editor.selectionEnd;
     if (start === end && span && span.start !== undefined) {
@@ -50,18 +53,25 @@ function toggleWrap(editor, marker, span) {
         } else if (start >= span.textEnd) {
             editor.cursorPosition = span.end;
         } else {
-            var content = editor.rawText().slice(span.contentStart, span.contentEnd);
+            var content = getSlice(span.contentStart, span.contentEnd);
             var caret = Math.max(0, start - span.contentStart);
             replaceRange(editor, span.start, span.end, content, caret, caret);
         }
         return;
     }
-    var text = editor.rawText();
     var size = marker.length;
     var mark = marker.charAt(0);
+    // Only up to 4 marker characters on either side of the selection can
+    // affect holds(run) (which matches runs of size or 3 for '*').
+    var pad = Math.max(size, 3) + 1;
+    var contextStart = Math.max(0, start - pad);
+    var contextEnd = Math.min(editor.length, end + pad);
+    var slice = getSlice(contextStart, contextEnd);
+    var relStart = start - contextStart;
+    var relEnd = end - contextStart;
     var runFrom = function(position, step, limit) {
         var run = 0;
-        while (position + run * step !== limit && text.charAt(position + run * step) === mark)
+        while (position + run * step !== limit && slice.charAt(position + run * step) === mark)
             ++run;
         return run;
     };
@@ -72,17 +82,18 @@ function toggleWrap(editor, marker, span) {
         var runs = part.match(new RegExp("\\" + mark + "+", "g")) || [];
         return runs.some(function(run) { return holds(run.length); });
     };
-    var selected = text.slice(start, end);
+    var selected = slice.slice(relStart, relEnd);
     var inner = selected.slice(size, selected.length - size);
 
     // A marker in the middle means separate spans, as in "**a** and **b**":
     // unwrapping would break them, so wrap instead.
-    if (holds(runFrom(start - 1, -1, -1)) && holds(runFrom(end, 1, text.length))
+    if (holds(runFrom(relStart - 1, -1, -1)) && holds(runFrom(relEnd, 1, slice.length))
             && !hasMarker(selected)) {
         replaceRange(editor, start - size, end + size, selected, 0, selected.length);
-    } else if (selected.length >= 2 * size && holds(runFrom(start, 1, end))
-               && holds(runFrom(end - 1, -1, start - 1)) && !hasMarker(inner)
-               && text.charAt(start - 1) !== mark && text.charAt(end) !== mark) {
+    } else if (selected.length >= 2 * size && holds(runFrom(relStart, 1, relEnd))
+               && holds(runFrom(relEnd - 1, -1, relStart - 1)) && !hasMarker(inner)
+               && (relStart === 0 || slice.charAt(relStart - 1) !== mark)
+               && (relEnd >= slice.length || slice.charAt(relEnd) !== mark)) {
         replaceRange(editor, start, end, inner, 0, inner.length);
     } else {
         replaceRange(editor, start, end, marker + selected + marker,

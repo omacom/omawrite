@@ -26,6 +26,7 @@
 #include "backend.h"
 #include "markdownhighlighter.h"
 #include "portalfilepicker.h"
+#include "rendererpolicy.h"
 #include "translator.h"
 
 #include <QDBusConnection>
@@ -4584,6 +4585,154 @@ private slots:
         QObject *keep = dialog->findChild<QObject *>(QStringLiteral("keepButton"));
         QVERIFY(keep);
         QTRY_VERIFY(keep->property("activeFocus").toBool());
+    }
+
+    void rendererPolicyDecisions() {
+        RendererPolicy::Environment waylandNvidia;
+        waylandNvidia.glxVendor = "nvidia";
+        waylandNvidia.waylandDisplay = "wayland-1";
+        waylandNvidia.qpaPlatform = "wayland;xcb";
+        QVERIFY(RendererPolicy::shouldCleanGlxVendor(waylandNvidia));
+
+        waylandNvidia.glxAlreadyCleaned = true;
+        QVERIFY(!RendererPolicy::shouldCleanGlxVendor(waylandNvidia));
+
+        RendererPolicy::Environment x11Nvidia;
+        x11Nvidia.glxVendor = "nvidia";
+        x11Nvidia.waylandDisplay = "wayland-1";
+        x11Nvidia.qpaPlatform = "xcb";
+        QVERIFY(!RendererPolicy::shouldCleanGlxVendor(x11Nvidia));
+
+        RendererPolicy::Environment offscreenEnv;
+        offscreenEnv.glxVendor = "nvidia";
+        offscreenEnv.waylandDisplay = "wayland-1";
+        offscreenEnv.qpaPlatform = "offscreen";
+        QVERIFY(!RendererPolicy::shouldCleanGlxVendor(offscreenEnv));
+
+        // Explicit -platform xcb CLI override preserves GLX even under Wayland.
+        RendererPolicy::Environment cliXcb;
+        cliXcb.glxVendor = "nvidia";
+        cliXcb.waylandDisplay = "wayland-1";
+        cliXcb.cliPlatform = "xcb";
+        QVERIFY(!RendererPolicy::shouldCleanGlxVendor(cliXcb));
+
+        char arg0[] = "omawrite";
+        char arg1[] = "-platform";
+        char arg2[] = "xcb";
+        char *argvSpace[] = {arg0, arg1, arg2};
+        QCOMPARE(RendererPolicy::platformArgument(3, argvSpace), QByteArray("xcb"));
+        char argEq[] = "--platform=wayland";
+        char *argvEq[] = {arg0, argEq};
+        QCOMPARE(RendererPolicy::platformArgument(2, argvEq), QByteArray("wayland"));
+
+        const quint64 ram2Gb = 2ULL * 1024 * 1024 * 1024;
+        const quint64 ram32Gb = 32ULL * 1024 * 1024 * 1024;
+        const RendererPolicy::Display hd60{60.0, 1920, 1080, 1.0};
+        const RendererPolicy::Display uhd120{120.0, 3840, 2160, 2.0};
+        const RendererPolicy::Display fractional{60.0, 2560, 1440, 1.5};
+
+        // Low-RAM machines default to software regardless of screen.
+        QVERIFY(RendererPolicy::shouldUseSoftwareRenderer({}, ram2Gb, {uhd120}));
+        // Standard integer-scale <=75Hz <=5MP screens default to software.
+        QVERIFY(RendererPolicy::shouldUseSoftwareRenderer({}, ram32Gb, {hd60}));
+        // High-RAM machines keep GPU RHI if any connected screen is 4K/120Hz or fractional.
+        QVERIFY(!RendererPolicy::shouldUseSoftwareRenderer({}, ram32Gb, {uhd120}));
+        QVERIFY(!RendererPolicy::shouldUseSoftwareRenderer({}, ram32Gb, {fractional}));
+        QVERIFY(!RendererPolicy::shouldUseSoftwareRenderer({}, ram32Gb, {hd60, uhd120}));
+        QVERIFY(!RendererPolicy::shouldUseSoftwareRenderer({}, ram32Gb, {hd60, fractional}));
+
+        // Explicit user overrides always win.
+        RendererPolicy::Environment userOverride;
+        userOverride.qsgRhiBackend = "opengl";
+        QVERIFY(!RendererPolicy::shouldUseSoftwareRenderer(userOverride, ram2Gb, {hd60}));
+        userOverride.qsgRhiBackend.clear();
+        userOverride.qtQuickBackend = "software";
+        QVERIFY(!RendererPolicy::shouldUseSoftwareRenderer(userOverride, ram2Gb, {hd60}));
+    }
+
+    void textRangeLineBoundsAndStreamedIoPreserveSpecialChars() {
+        Backend backend;
+        QScopedPointer<QObject> editor(makeEditor(backend));
+        QVERIFY(editor);
+
+        // Include NBSP, LineSeparator, quotes, backslashes, tab, control char, emoji surrogate pair.
+        const QString special = QStringLiteral("line\u00a0one\u2028sub\"\\line\nsecond\t\x01🎉");
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString filePath = dir.filePath(QStringLiteral("special.md"));
+        const QUrl fileUrl = QUrl::fromLocalFile(filePath);
+
+        backend.loadDocumentText(special);
+        QCOMPARE(backend.textRange(0, special.size()), special);
+        QCOMPARE(backend.textRange(4, 9), special.mid(4, 5));
+        QCOMPARE(backend.lineStart(0), 0);
+        QCOMPARE(backend.lineEnd(0), 8);
+        QCOMPARE(backend.lineStart(9), 9);
+        QCOMPARE(backend.lineEnd(9), 18);
+        QCOMPARE(backend.lineStart(19), 19);
+        QCOMPARE(backend.lineEnd(19), special.size());
+
+        // Streamed save + diskMatchesKnownContents + recovery roundtrip.
+        backend.saveAs(fileUrl);
+        QVERIFY(!backend.modified());
+        QCOMPARE(QString::fromUtf8(readFile(filePath)), special);
+        QVERIFY(backend.diskMatchesKnownContents());
+
+        // CRLF on disk still matches the CR-stripped fingerprint.
+        QByteArray crlf = special.toUtf8();
+        crlf.replace('\n', "\r\n");
+        writeFileUnwatched(backend, filePath, crlf);
+        QVERIFY(backend.diskMatchesKnownContents());
+
+        // Edit triggers streamed JSON recovery that roundtrips identically.
+        backend.replaceRange(special.size(), special.size(), QStringLiteral("!"));
+        QVERIFY(backend.editorTextChanged());
+        QVERIFY(backend.modified());
+        backend.writeRecovery();
+        const QJsonDocument rec = QJsonDocument::fromJson(readFile(backend.m_recoveryPath));
+        QVERIFY(rec.isObject());
+        QCOMPARE(rec.object().value(QStringLiteral("text")).toString(),
+                 special + QStringLiteral("!"));
+        QCOMPARE(rec.object().value(QStringLiteral("fileUrl")).toString(), fileUrl.toString());
+
+        // Reverting the edit returns to clean state via fingerprint comparison.
+        backend.replaceRange(special.size(), special.size() + 1, QString());
+        QVERIFY(backend.editorTextChanged());
+        QVERIFY(!backend.modified());
+    }
+
+    void fontPickerReleasesDelegatesWhenClosed() {
+        const QString mainQmlPath = QFINDTESTDATA("../src/Main.qml");
+        QVERIFY(!mainQmlPath.isEmpty());
+
+        Backend backend;
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty(QStringLiteral("backend"), &backend);
+        QQmlComponent component(&engine, QUrl::fromLocalFile(mainQmlPath));
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        QScopedPointer<QObject> object(component.create());
+        auto *window = qobject_cast<QQuickWindow *>(object.data());
+        QVERIFY(window);
+        window->show();
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+
+        QObject *picker = window->findChild<QObject *>(QStringLiteral("fontPicker"));
+        QObject *list = window->findChild<QObject *>(QStringLiteral("fontList"));
+        QVERIFY(picker && list);
+
+        // Inactive at startup: no delegates instantiated and no font list bound.
+        QCOMPARE(picker->property("active").toBool(), false);
+        QCOMPARE(list->property("count").toInt(), 0);
+
+        QVERIFY(QMetaObject::invokeMethod(picker, "open"));
+        QTRY_VERIFY(picker->property("opened").toBool());
+        QCOMPARE(picker->property("active").toBool(), true);
+        QVERIFY(list->property("count").toInt() > 0);
+
+        QVERIFY(QMetaObject::invokeMethod(picker, "close"));
+        QTRY_VERIFY(!picker->property("visible").toBool());
+        QCOMPARE(picker->property("active").toBool(), false);
+        QCOMPARE(list->property("count").toInt(), 0);
     }
 
 private:

@@ -413,6 +413,30 @@ QList<int> MarkdownHighlighter::findMatches(const QString &text, const QString &
     return findMatches(text, buildSearchPattern(query));
 }
 
+QList<int> MarkdownHighlighter::findMatches(const QTextDocument *document, const QString &query) {
+    if (!document || query.isEmpty())
+        return {};
+
+    // Multi-line queries can cross block boundaries; fall back to the full text.
+    if (query.contains(QLatin1Char('\n'))) {
+        QString text = document->toRawText();
+        text.replace(QChar::ParagraphSeparator, QLatin1Char('\n'));
+        return findMatches(text, query);
+    }
+
+    const SearchPattern pattern = buildSearchPattern(query);
+    QList<int> matches;
+    for (QTextBlock block = document->begin(); block.isValid(); block = block.next()) {
+        const QString blockText = block.text();
+        if (blockText.size() < pattern.length)
+            continue;
+        const int blockPos = block.position();
+        for (const int offset : findMatches(blockText, pattern))
+            matches.append(blockPos + offset);
+    }
+    return matches;
+}
+
 void MarkdownHighlighter::highlightSearch(const QString &text) {
     if (m_searchPattern.length == 0 || text.size() < m_searchPattern.length)
         return;
@@ -423,12 +447,19 @@ void MarkdownHighlighter::highlightSearch(const QString &text) {
         const QBrush background = documentStart == m_currentMatchStart
             ? m_currentSearchFormat.background()
             : m_searchFormat.background();
-        for (int i = from; i < from + length; ++i) {
-            QTextCharFormat format = this->format(i);
-            if (format == m_hiddenMarkerFormat)
-                continue;
-            format.setBackground(background);
-            setFormat(i, 1, format);
+        int i = from;
+        const int end = from + length;
+        while (i < end) {
+            const QTextCharFormat base = format(i);
+            int runEnd = i + 1;
+            while (runEnd < end && format(runEnd) == base)
+                ++runEnd;
+            if (base != m_hiddenMarkerFormat) {
+                QTextCharFormat merged = base;
+                merged.setBackground(background);
+                setFormat(i, runEnd - i, merged);
+            }
+            i = runEnd;
         }
     }
 }
@@ -483,22 +514,37 @@ bool MarkdownHighlighter::isThematicBreak(const QString &text) {
 }
 
 void MarkdownHighlighter::highlightInline(const QString &text) {
-    // Inline styles merge onto what the block already set, so a heading stays
-    // bold and a quote keeps its colour under emphasis. setFormat replaces, so
-    // merge one character at a time.
-    const auto mergeFormat = [this](int position, const QTextCharFormat &extra) {
-        QTextCharFormat merged = format(position);
-        merged.merge(extra);
-        setFormat(position, 1, merged);
-    };
-
     // Code keeps its own styling even when emphasis or a link encloses it.
     const QList<Span> code = codeSpans(text);
-    QList<bool> inCode(text.length(), false);
-    for (const Span &span : code) {
-        for (int i = span.start; i < span.start + span.length; ++i) {
-            mergeFormat(i, m_codeFormat);
-            inCode[i] = true;
+    QList<InlineMarkup> markup = inlineMarkup(text, code);
+    if (code.isEmpty() && markup.isEmpty())
+        return;
+
+    // Inline styles merge onto what the block already set, so a heading stays
+    // bold and a quote keeps its colour under emphasis. Apply contiguous runs
+    // per span instead of calling setFormat() one character at a time.
+    const auto mergeSpan = [this](int start, int length, const QTextCharFormat &extra) {
+        int i = start;
+        const int end = start + length;
+        while (i < end) {
+            const QTextCharFormat base = format(i);
+            int runEnd = i + 1;
+            while (runEnd < end && format(runEnd) == base)
+                ++runEnd;
+            QTextCharFormat merged = base;
+            merged.merge(extra);
+            setFormat(i, runEnd - i, merged);
+            i = runEnd;
+        }
+    };
+
+    std::vector<uint8_t> inCode;
+    if (!code.isEmpty()) {
+        inCode.assign(size_t(text.length()), 0);
+        for (const Span &span : code) {
+            mergeSpan(span.start, span.length, m_codeFormat);
+            std::fill(inCode.begin() + span.start,
+                      inCode.begin() + span.start + span.length, uint8_t(1));
         }
     }
 
@@ -509,7 +555,6 @@ void MarkdownHighlighter::highlightInline(const QString &text) {
         format.setFontStrikeOut(true);
         return format;
     }();
-    QList<InlineMarkup> markup = inlineMarkup(text, code);
     std::stable_sort(markup.begin(), markup.end(),
                      [](const InlineMarkup &a, const InlineMarkup &b) {
                          return a.content.length > b.content.length;
@@ -520,9 +565,20 @@ void MarkdownHighlighter::highlightInline(const QString &text) {
             : item.kind == InlineKind::Italic ? m_italicFormat
             : item.kind == InlineKind::Strikethrough ? struck
                                                      : m_linkFormat;
-        for (int i = item.content.start; i < item.content.start + item.content.length; ++i) {
-            if (!inCode[i] || item.kind == InlineKind::Strikethrough)
-                mergeFormat(i, contentFormat);
+        if (inCode.empty() || item.kind == InlineKind::Strikethrough) {
+            mergeSpan(item.content.start, item.content.length, contentFormat);
+        } else {
+            int i = item.content.start;
+            const int end = item.content.start + item.content.length;
+            while (i < end) {
+                while (i < end && inCode[size_t(i)])
+                    ++i;
+                const int runStart = i;
+                while (i < end && !inCode[size_t(i)])
+                    ++i;
+                if (i > runStart)
+                    mergeSpan(runStart, i - runStart, contentFormat);
+            }
         }
     }
 
@@ -537,8 +593,7 @@ void MarkdownHighlighter::highlightInline(const QString &text) {
                 setFormat(marker.start, marker.length, m_hiddenMarkerFormat);
                 continue;
             }
-            for (int i = marker.start; i < marker.start + marker.length; ++i)
-                mergeFormat(i, m_markerFormat);
+            mergeSpan(marker.start, marker.length, m_markerFormat);
         }
     }
 }
