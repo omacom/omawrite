@@ -47,6 +47,7 @@ int main(int argc, char *argv[]) {
         qgetenv("__GLX_VENDOR_LIBRARY_NAME"),
         qgetenv("WAYLAND_DISPLAY"),
         qgetenv("QT_QPA_PLATFORM"),
+        RendererPolicy::platformArgument(argc, argv),
         qgetenv("QT_QUICK_BACKEND"),
         qgetenv("QSG_RHI_BACKEND"),
         qEnvironmentVariableIsSet("OMAWRITE_GLX_CLEANED"),
@@ -65,16 +66,22 @@ int main(int argc, char *argv[]) {
 
     QApplication app(argc, argv);
 
-    RendererPolicy::Display primaryDisplay;
-    if (const QScreen *screen = app.primaryScreen()) {
+    QList<RendererPolicy::Display> displays;
+    const QList<QScreen *> screens = app.screens();
+    displays.reserve(screens.size());
+    for (const QScreen *screen : screens) {
+        if (!screen)
+            continue;
         const qreal dpr = screen->devicePixelRatio();
-        primaryDisplay.refreshRateHz = screen->refreshRate();
-        primaryDisplay.devicePixelRatio = dpr;
-        primaryDisplay.physicalWidth = qRound(screen->size().width() * dpr);
-        primaryDisplay.physicalHeight = qRound(screen->size().height() * dpr);
+        displays.append({
+            screen->refreshRate(),
+            qRound(screen->size().width() * dpr),
+            qRound(screen->size().height() * dpr),
+            dpr,
+        });
     }
     if (RendererPolicy::shouldUseSoftwareRenderer(
-            renderEnv, RendererPolicy::systemTotalMemoryBytes(), primaryDisplay)) {
+            renderEnv, RendererPolicy::systemTotalMemoryBytes(), displays)) {
         QQuickWindow::setGraphicsApi(QSGRendererInterface::Software);
     }
     app.setApplicationName(QStringLiteral("omawrite"));

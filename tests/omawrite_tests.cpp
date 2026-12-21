@@ -4609,6 +4609,22 @@ private slots:
         offscreenEnv.qpaPlatform = "offscreen";
         QVERIFY(!RendererPolicy::shouldCleanGlxVendor(offscreenEnv));
 
+        // Explicit -platform xcb CLI override preserves GLX even under Wayland.
+        RendererPolicy::Environment cliXcb;
+        cliXcb.glxVendor = "nvidia";
+        cliXcb.waylandDisplay = "wayland-1";
+        cliXcb.cliPlatform = "xcb";
+        QVERIFY(!RendererPolicy::shouldCleanGlxVendor(cliXcb));
+
+        char arg0[] = "omawrite";
+        char arg1[] = "-platform";
+        char arg2[] = "xcb";
+        char *argvSpace[] = {arg0, arg1, arg2};
+        QCOMPARE(RendererPolicy::platformArgument(3, argvSpace), QByteArray("xcb"));
+        char argEq[] = "--platform=wayland";
+        char *argvEq[] = {arg0, argEq};
+        QCOMPARE(RendererPolicy::platformArgument(2, argvEq), QByteArray("wayland"));
+
         const quint64 ram2Gb = 2ULL * 1024 * 1024 * 1024;
         const quint64 ram32Gb = 32ULL * 1024 * 1024 * 1024;
         const RendererPolicy::Display hd60{60.0, 1920, 1080, 1.0};
@@ -4616,20 +4632,22 @@ private slots:
         const RendererPolicy::Display fractional{60.0, 2560, 1440, 1.5};
 
         // Low-RAM machines default to software regardless of screen.
-        QVERIFY(RendererPolicy::shouldUseSoftwareRenderer({}, ram2Gb, uhd120));
+        QVERIFY(RendererPolicy::shouldUseSoftwareRenderer({}, ram2Gb, {uhd120}));
         // Standard integer-scale <=75Hz <=5MP screens default to software.
-        QVERIFY(RendererPolicy::shouldUseSoftwareRenderer({}, ram32Gb, hd60));
-        // High-RAM machines keep GPU RHI for 4K/120Hz or fractional scaling.
-        QVERIFY(!RendererPolicy::shouldUseSoftwareRenderer({}, ram32Gb, uhd120));
-        QVERIFY(!RendererPolicy::shouldUseSoftwareRenderer({}, ram32Gb, fractional));
+        QVERIFY(RendererPolicy::shouldUseSoftwareRenderer({}, ram32Gb, {hd60}));
+        // High-RAM machines keep GPU RHI if any connected screen is 4K/120Hz or fractional.
+        QVERIFY(!RendererPolicy::shouldUseSoftwareRenderer({}, ram32Gb, {uhd120}));
+        QVERIFY(!RendererPolicy::shouldUseSoftwareRenderer({}, ram32Gb, {fractional}));
+        QVERIFY(!RendererPolicy::shouldUseSoftwareRenderer({}, ram32Gb, {hd60, uhd120}));
+        QVERIFY(!RendererPolicy::shouldUseSoftwareRenderer({}, ram32Gb, {hd60, fractional}));
 
         // Explicit user overrides always win.
         RendererPolicy::Environment userOverride;
         userOverride.qsgRhiBackend = "opengl";
-        QVERIFY(!RendererPolicy::shouldUseSoftwareRenderer(userOverride, ram2Gb, hd60));
+        QVERIFY(!RendererPolicy::shouldUseSoftwareRenderer(userOverride, ram2Gb, {hd60}));
         userOverride.qsgRhiBackend.clear();
         userOverride.qtQuickBackend = "software";
-        QVERIFY(!RendererPolicy::shouldUseSoftwareRenderer(userOverride, ram2Gb, hd60));
+        QVERIFY(!RendererPolicy::shouldUseSoftwareRenderer(userOverride, ram2Gb, {hd60}));
     }
 
     void textRangeLineBoundsAndStreamedIoPreserveSpecialChars() {
