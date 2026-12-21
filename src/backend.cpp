@@ -4,6 +4,7 @@
 #include <QtConcurrent/QtConcurrentRun>
 #include <QColor>
 #include <QCoreApplication>
+#include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -38,6 +39,10 @@
 #include <algorithm>
 #include <cmath>
 #include <iterator>
+
+#if defined(__GLIBC__)
+#include <malloc.h>
+#endif
 
 #include "markdownhighlighter.h"
 
@@ -90,6 +95,87 @@ struct DecodedFile {
     QString text;
     bool savesUnchanged = false;
 };
+
+void trimAllocator() {
+#if defined(__GLIBC__)
+    malloc_trim(0);
+#endif
+}
+
+QByteArray hashBytes(QByteArrayView bytes) {
+    return QCryptographicHash::hash(bytes, QCryptographicHash::Sha256);
+}
+
+QByteArray hashUtf16(const QString &text) {
+    QCryptographicHash hasher(QCryptographicHash::Sha256);
+    if (!text.isEmpty()) {
+        hasher.addData(QByteArrayView(reinterpret_cast<const char *>(text.constData()),
+                                      text.size() * qsizetype(sizeof(QChar))));
+    }
+    return hasher.result();
+}
+
+qsizetype documentTextLength(const QTextDocument *doc) {
+    return doc ? qMax<qsizetype>(0, doc->characterCount() - 1) : 0;
+}
+
+QByteArray hashDocumentText(const QTextDocument *doc) {
+    QCryptographicHash hasher(QCryptographicHash::Sha256);
+    if (!doc)
+        return hasher.result();
+    static constexpr char16_t kNewline = u'\n';
+    bool first = true;
+    for (QTextBlock block = doc->begin(); block.isValid(); block = block.next()) {
+        if (!first) {
+            hasher.addData(QByteArrayView(reinterpret_cast<const char *>(&kNewline),
+                                          qsizetype(sizeof(char16_t))));
+        }
+        first = false;
+        const QString text = block.text();
+        if (!text.isEmpty()) {
+            hasher.addData(QByteArrayView(reinterpret_cast<const char *>(text.constData()),
+                                          text.size() * qsizetype(sizeof(QChar))));
+        }
+    }
+    return hasher.result();
+}
+
+// Streams UTF-8 bytes as JSON string content (without surrounding quotes) so
+// recovery writes never materialize a full-document QJsonObject + QByteArray.
+void writeJsonEscapedUtf8(QIODevice &out, QByteArrayView utf8) {
+    static constexpr char kHex[] = "0123456789abcdef";
+    QByteArray chunk;
+    chunk.reserve(qMin<qsizetype>(utf8.size() + 64, 8192));
+    auto flushChunk = [&] {
+        if (!chunk.isEmpty()) {
+            out.write(chunk);
+            chunk.clear();
+        }
+    };
+    for (const char raw : utf8) {
+        const unsigned char c = static_cast<unsigned char>(raw);
+        if (chunk.size() >= 8000)
+            flushChunk();
+        switch (c) {
+        case '"':  chunk.append("\\\"", 2); break;
+        case '\\': chunk.append("\\\\", 2); break;
+        case '\b': chunk.append("\\b", 2); break;
+        case '\f': chunk.append("\\f", 2); break;
+        case '\n': chunk.append("\\n", 2); break;
+        case '\r': chunk.append("\\r", 2); break;
+        case '\t': chunk.append("\\t", 2); break;
+        default:
+            if (c < 0x20) {
+                const char esc[6] = {'\\', 'u', '0', '0', kHex[(c >> 4) & 0xF], kHex[c & 0xF]};
+                chunk.append(esc, 6);
+            } else {
+                chunk.append(raw);
+            }
+            break;
+        }
+    }
+    flushChunk();
+}
 
 // Strips carriage returns to match QIODevice::Text (sharing the buffer when
 // none exist), decodes UTF-8 once, and reports whether saving back as plain
@@ -240,6 +326,11 @@ Backend::Backend(QObject *parent) : QObject(parent) {
     connect(&m_fileWatcher, &QFileSystemWatcher::directoryChanged, &m_fileCheckTimer,
             qOverload<>(&QTimer::start));
 
+    clearKnownFileContents();
+    m_lastDocumentHash = m_knownTextHash;
+    m_lastDocumentLength = 0;
+    m_lastDocumentHashValid = true;
+
     loadOmarchyTheme();
     watchOmarchyTheme();
     // Switching themes touches several watched paths in a row, and the theme
@@ -349,18 +440,23 @@ void Backend::attachDocument(QObject *textDocument) {
         editor->setFlag(QQuickItem::ItemObservesViewport);
 
     m_document = quickDocument->textDocument();
-    m_lastDocumentText = currentDocumentText();
+    m_lastDocumentLength = documentTextLength(m_document);
+    m_lastDocumentHash = hashDocumentText(m_document);
+    m_lastDocumentHashValid = true;
+    m_documentDirty = false;
     m_highlighter = new MarkdownHighlighter(m_document);
     m_highlighter->setTheme(m_darkMode, m_themeBackground, m_themeForeground, m_themeAccent,
                             m_themePanelBackground);
     m_highlighter->setCaret(m_caretPosition);
 
     connect(m_document, &QTextDocument::contentsChange, this,
-            [this](int position, int, int charsAdded) {
+            [this](int position, int charsRemoved, int charsAdded) {
                 if (m_formattingTypography || m_loading)
                     return;
                 m_lastChangePos = position;
                 m_lastChangeAdded = charsAdded;
+                if (charsRemoved > 0 || charsAdded > 0)
+                    m_documentDirty = true;
             });
 
     applyDocumentTypography();
@@ -398,21 +494,37 @@ void Backend::open(const QUrl &url) {
         return;
     }
 
-    const QByteArray raw = file.readAll();
-    if (file.error() != QFileDevice::NoError) {
-        setStatus(tr("Could not open %1.").arg(targetName));
-        return;
+    QByteArray fileHash;
+    qint64 fileByteSize = 0;
+    QByteArray textHash;
+    qsizetype textLength = 0;
+    bool savesUnchanged = false;
+    {
+        QByteArray raw = file.readAll();
+        if (file.error() != QFileDevice::NoError) {
+            setStatus(tr("Could not open %1.").arg(targetName));
+            return;
+        }
+        DecodedFile decoded = decodeFileContents(raw);
+        raw.clear();
+        raw.squeeze();
+        fileHash = hashBytes(decoded.contents);
+        fileByteSize = decoded.contents.size();
+        decoded.contents.clear();
+        decoded.contents.squeeze();
+        textHash = hashUtf16(decoded.text);
+        textLength = decoded.text.size();
+        savesUnchanged = decoded.savesUnchanged;
+        loadDocumentText(decoded.text);
     }
-    const DecodedFile decoded = decodeFileContents(raw);
-    loadDocumentText(decoded.text);
     emit fileOpened();
     clearRecovery();
-    setKnownFileContents(decoded.contents, decoded.text);
+    setKnownFileFingerprint(fileHash, fileByteSize, textHash, textLength);
     m_autoSaveSuspended = false;
     setFileUrl(url);
     watchCurrentFile();
     setModified(false);
-    if (decoded.savesUnchanged) {
+    if (savesUnchanged) {
         setStatus(tr("Opened %1").arg(fileName()));
     } else {
         // Saving writes UTF-8 with plain line endings, which would change
@@ -488,7 +600,8 @@ void Backend::keepExternalVersion() {
     QFile file(m_fileUrl.toLocalFile());
     if (file.open(QIODevice::ReadOnly)) {
         const DecodedFile decoded = decodeFileContents(file.readAll());
-        setKnownFileContents(decoded.contents, decoded.text);
+        setKnownFileFingerprint(hashBytes(decoded.contents), decoded.contents.size(),
+                                hashUtf16(decoded.text), decoded.text.size());
         // Keeping our text over an edited file is a deliberate choice to
         // overwrite it, so auto-save may resume, unless saving would change
         // the file's encoding or line endings. A removed file stays removed
@@ -530,13 +643,16 @@ void Backend::printDocument() {
         dialog.windowHandle()->setTransientParent(m_parentWindow);
 
     if (dialog.exec() == QDialog::Accepted) {
-        QTextDocument rendered;
-        const QScreen *screen = m_parentWindow ? m_parentWindow->screen()
-                                               : QGuiApplication::primaryScreen();
-        rendered.setDefaultFont(printFont(m_document->defaultFont(),
-                                          screen ? screen->logicalDotsPerInchY() : 0.0));
-        rendered.setMarkdown(currentDocumentText());
-        rendered.print(&printer);
+        {
+            QTextDocument rendered;
+            const QScreen *screen = m_parentWindow ? m_parentWindow->screen()
+                                                   : QGuiApplication::primaryScreen();
+            rendered.setDefaultFont(printFont(m_document->defaultFont(),
+                                              screen ? screen->logicalDotsPerInchY() : 0.0));
+            rendered.setMarkdown(currentDocumentText());
+            rendered.print(&printer);
+        }
+        trimAllocator();
     }
 }
 
@@ -548,20 +664,23 @@ void Backend::newWindow() {
 }
 
 void Backend::copyAsHtml() {
-    QTextDocument rendered;
-    rendered.setMarkdown(currentDocumentText());
+    {
+        QTextDocument rendered;
+        rendered.setMarkdown(currentDocumentText());
 
-    // Drop Qt's fixed fonts and margins from the body and blocks, so the pasted
-    // text takes on the destination's own typeface and paragraph spacing.
-    QString html = rendered.toHtml();
-    static const QRegularExpression blockStyle(
-        QStringLiteral("<(body|p|h[1-6]|ul|ol|li)\\s+style=\"[^\"]*\""));
-    html.replace(blockStyle, QStringLiteral("<\\1"));
+        // Drop Qt's fixed fonts and margins from the body and blocks, so the pasted
+        // text takes on the destination's own typeface and paragraph spacing.
+        QString html = rendered.toHtml();
+        static const QRegularExpression blockStyle(
+            QStringLiteral("<(body|p|h[1-6]|ul|ol|li)\\s+style=\"[^\"]*\""));
+        html.replace(blockStyle, QStringLiteral("<\\1"));
 
-    auto *mimeData = new QMimeData;
-    mimeData->setHtml(html);
-    mimeData->setText(rendered.toPlainText());
-    QGuiApplication::clipboard()->setMimeData(mimeData);
+        auto *mimeData = new QMimeData;
+        mimeData->setHtml(html);
+        mimeData->setText(rendered.toPlainText());
+        QGuiApplication::clipboard()->setMimeData(mimeData);
+    }
+    trimAllocator();
     setStatus(tr("Copied as HTML."));
 }
 
@@ -598,27 +717,106 @@ QString Backend::clipboardText() const {
     return mimeData && mimeData->hasText() ? mimeData->text() : QString();
 }
 
+QString Backend::textRange(int start, int end) const {
+    if (!m_document)
+        return {};
+    const int docLen = int(documentTextLength(m_document));
+    start = qBound(0, start, docLen);
+    end = qBound(start, end, docLen);
+    if (start >= end)
+        return {};
+
+    QString out;
+    out.reserve(end - start);
+    for (QTextBlock block = m_document->findBlock(start);
+         block.isValid() && block.position() < end; block = block.next()) {
+        const int blockStart = block.position();
+        const QString blockText = block.text();
+        const int localStart = qMax(0, start - blockStart);
+        const int localEnd = qMin(int(blockText.size()), end - blockStart);
+        if (localEnd > localStart)
+            out.append(QStringView(blockText).sliced(localStart, localEnd - localStart));
+        const int blockEnd = blockStart + int(blockText.size());
+        if (blockEnd < end && block.next().isValid())
+            out.append(QLatin1Char('\n'));
+    }
+    return out;
+}
+
+int Backend::lineStart(int position) const {
+    if (!m_document)
+        return 0;
+    const int docLen = int(documentTextLength(m_document));
+    position = qBound(0, position, docLen);
+    const QTextBlock block = m_document->findBlock(position);
+    if (!block.isValid())
+        return 0;
+    const int blockStart = block.position();
+    const int local = position - blockStart;
+    if (local > 0) {
+        const int sep = block.text().lastIndexOf(QChar::LineSeparator, local - 1);
+        if (sep >= 0)
+            return blockStart + sep + 1;
+    }
+    return blockStart;
+}
+
+int Backend::lineEnd(int position) const {
+    if (!m_document)
+        return 0;
+    const int docLen = int(documentTextLength(m_document));
+    position = qBound(0, position, docLen);
+    const QTextBlock block = m_document->findBlock(position);
+    if (!block.isValid())
+        return docLen;
+    const int blockStart = block.position();
+    const QString blockText = block.text();
+    const int local = position - blockStart;
+    const int sep = blockText.indexOf(QChar::LineSeparator, local);
+    if (sep >= 0)
+        return blockStart + sep;
+    return blockStart + int(blockText.size());
+}
+
 bool Backend::editorTextChanged() {
-    if (m_loading || m_formattingTypography)
+    if (m_loading || m_formattingTypography || !m_document)
         return false;
 
-    const QString text = currentDocumentText();
-    if (text == m_lastDocumentText)
+    if (!m_documentDirty)
         return false;
-    m_lastDocumentText = text;
+    m_documentDirty = false;
+
+    const qsizetype currentLength = documentTextLength(m_document);
+    if (currentLength == m_lastDocumentLength && m_lastDocumentHashValid) {
+        const QByteArray currentHash = hashDocumentText(m_document);
+        if (currentHash == m_lastDocumentHash)
+            return false;
+        m_lastDocumentHash = currentHash;
+    } else {
+        m_lastDocumentLength = currentLength;
+        m_lastDocumentHashValid = false;
+    }
 
     reapplyTypographyToChange();
 
     scheduleWordCount();
 
-    const QString &baseline = m_lastKnownFileText;
     // An empty baseline means a pristine untitled document, but only when there
     // is no file behind it. Once there is one, an unknown baseline is unknown
     // rather than empty, and emptying the editor is a change like any other.
     const bool baselineKnown = m_hasKnownFileContents
         || !m_fileUrl.isValid() || m_fileUrl.isEmpty();
 
-    if (baselineKnown && text == baseline) {
+    bool matchesBaseline = false;
+    if (baselineKnown && currentLength == m_knownTextLength) {
+        if (!m_lastDocumentHashValid) {
+            m_lastDocumentHash = hashDocumentText(m_document);
+            m_lastDocumentHashValid = true;
+        }
+        matchesBaseline = (m_lastDocumentHash == m_knownTextHash);
+    }
+
+    if (matchesBaseline) {
         setModified(false);
         clearRecovery();
         if (m_hasKnownFileContents)
@@ -764,9 +962,9 @@ void Backend::setSearchHighlight(const QString &query, int currentMatchStart) {
 // paints, diacritics and all.
 QVariantList Backend::searchMatches(const QString &query) const {
     QVariantList matches;
-    if (query.isEmpty())
+    if (!m_document || query.isEmpty())
         return matches;
-    for (const int start : MarkdownHighlighter::findMatches(currentDocumentText(), query))
+    for (const int start : MarkdownHighlighter::findMatches(m_document, query))
         matches.append(start);
     return matches;
 }
@@ -789,7 +987,7 @@ void Backend::replaceRange(int start, int end, const QString &text) {
 void Backend::replaceAll(const QString &query, const QString &replacement) {
     if (!m_document || query.isEmpty())
         return;
-    const QList<int> matches = MarkdownHighlighter::findMatches(currentDocumentText(), query);
+    const QList<int> matches = MarkdownHighlighter::findMatches(m_document, query);
     if (matches.isEmpty())
         return;
 
@@ -871,6 +1069,9 @@ void Backend::setEditorFont(const QString &family) {
 }
 
 QStringList Backend::availableFonts() const {
+    if (m_availableFontsLoaded)
+        return m_cachedAvailableFonts;
+
     // Leave out icon, emoji, and other symbol fonts, along with anything that
     // cannot set the Latin text the editor is written in.
     QStringList families;
@@ -880,7 +1081,9 @@ QStringList Backend::availableFonts() const {
             continue;
         families.append(family);
     }
-    return selectableFontFamilies(families);
+    m_cachedAvailableFonts = selectableFontFamilies(families);
+    m_availableFontsLoaded = true;
+    return m_cachedAvailableFonts;
 }
 
 QStringList Backend::selectableFontFamilies(const QStringList &families) {
@@ -916,6 +1119,8 @@ void Backend::loadDocumentText(const QString &text) {
         return;
     }
 
+    const qsizetype previousLength = documentTextLength(m_document);
+
     // Inserting under the line height already set styles the text once, where
     // setPlainText and a typography pass after it would restyle it twice.
     if (m_highlighter)
@@ -931,13 +1136,19 @@ void Backend::loadDocumentText(const QString &text) {
     cursor.insertText(text);
     cursor.endEditBlock();
     m_document->setUndoRedoEnabled(undoEnabled);
-    m_lastDocumentText = text;
+    m_lastDocumentLength = text.size();
+    m_lastDocumentHash = hashUtf16(text);
+    m_lastDocumentHashValid = true;
+    m_documentDirty = false;
     m_loading = false;
 
     m_wordCountTimer.stop();
     m_wordCountStale = true;
     m_wordCountAgain = false;
     setWordCount(countWords(text));
+
+    if (previousLength > 256 * 1024)
+        trimAllocator();
 }
 
 void Backend::setFileUrl(const QUrl &url) {
@@ -982,9 +1193,36 @@ void Backend::saveTo(const QUrl &url) {
         return;
     }
 
-    const QString text = currentDocumentText();
-    const QByteArray contents = text.toUtf8();
-    file.write(contents);
+    QCryptographicHash utf8Hasher(QCryptographicHash::Sha256);
+    QCryptographicHash utf16Hasher(QCryptographicHash::Sha256);
+    qint64 utf8Bytes = 0;
+    qsizetype utf16Length = 0;
+    static constexpr char16_t kNewline16 = u'\n';
+    if (m_document) {
+        bool first = true;
+        for (QTextBlock block = m_document->begin(); block.isValid(); block = block.next()) {
+            if (!first) {
+                file.write("\n", 1);
+                utf8Hasher.addData(QByteArrayView("\n", 1));
+                ++utf8Bytes;
+                utf16Hasher.addData(QByteArrayView(reinterpret_cast<const char *>(&kNewline16),
+                                                   qsizetype(sizeof(char16_t))));
+                ++utf16Length;
+            }
+            first = false;
+            const QString blockText = block.text();
+            if (!blockText.isEmpty()) {
+                utf16Hasher.addData(
+                    QByteArrayView(reinterpret_cast<const char *>(blockText.constData()),
+                                   blockText.size() * qsizetype(sizeof(QChar))));
+                utf16Length += blockText.size();
+                const QByteArray utf8 = blockText.toUtf8();
+                file.write(utf8);
+                utf8Hasher.addData(utf8);
+                utf8Bytes += utf8.size();
+            }
+        }
+    }
 
     // QSaveFile commits by replacing the target. Stop watching the old inode
     // before that replacement so our own write is not classified as external.
@@ -999,7 +1237,11 @@ void Backend::saveTo(const QUrl &url) {
         return;
     }
 
-    setKnownFileContents(contents, text);
+    const QByteArray textHash = utf16Hasher.result();
+    setKnownFileFingerprint(utf8Hasher.result(), utf8Bytes, textHash, utf16Length);
+    m_lastDocumentHash = textHash;
+    m_lastDocumentLength = utf16Length;
+    m_lastDocumentHashValid = true;
     m_autoSaveSuspended = false;
     m_autoSaveTimer.stop();
     setFileUrl(url);
@@ -1063,14 +1305,43 @@ void Backend::suspendAutoSave() {
     m_autoSaveSuspended = true;
 }
 
-// Whether the file still holds what we last read or wrote, read as open()
-// reads it so carriage returns compare equal.
+// Whether the file still holds what we last read or wrote, stripping carriage
+// returns in chunks to match open() without buffering the whole file in RAM.
 bool Backend::diskMatchesKnownContents() const {
     if (!m_hasKnownFileContents)
         return false;
     QFile file(m_fileUrl.toLocalFile());
-    return file.open(QIODevice::ReadOnly | QIODevice::Text)
-        && file.readAll() == m_lastKnownFileContents;
+    if (!file.open(QIODevice::ReadOnly))
+        return false;
+
+    QCryptographicHash hasher(QCryptographicHash::Sha256);
+    qint64 totalBytes = 0;
+    char buffer[64 * 1024];
+    QByteArray stripped;
+    while (true) {
+        const qint64 n = file.read(buffer, sizeof(buffer));
+        if (n < 0)
+            return false;
+        if (n == 0)
+            break;
+        const QByteArrayView chunk(buffer, qsizetype(n));
+        if (chunk.indexOf('\r') < 0) {
+            hasher.addData(chunk);
+            totalBytes += n;
+        } else {
+            stripped.clear();
+            stripped.reserve(qsizetype(n));
+            for (qint64 i = 0; i < n; ++i) {
+                if (buffer[i] != '\r')
+                    stripped.append(buffer[i]);
+            }
+            if (!stripped.isEmpty()) {
+                hasher.addData(stripped);
+                totalBytes += stripped.size();
+            }
+        }
+    }
+    return totalBytes == m_knownFileByteSize && hasher.result() == m_knownFileHash;
 }
 
 void Backend::reportExternalChange(bool deleted) {
@@ -1082,16 +1353,21 @@ void Backend::reportExternalChange(bool deleted) {
     emit externalChangeDetected(deleted, m_modified);
 }
 
-void Backend::setKnownFileContents(const QByteArray &contents, const QString &text) {
-    m_lastKnownFileContents = contents;
+void Backend::setKnownFileFingerprint(const QByteArray &fileHash, qint64 fileByteSize,
+                                      const QByteArray &textHash, qsizetype textLength) {
+    m_knownFileHash = fileHash;
+    m_knownFileByteSize = fileByteSize;
     m_hasKnownFileContents = true;
-    m_lastKnownFileText = text;
+    m_knownTextHash = textHash;
+    m_knownTextLength = textLength;
 }
 
 void Backend::clearKnownFileContents() {
-    m_lastKnownFileContents.clear();
+    m_knownFileHash.clear();
+    m_knownFileByteSize = 0;
     m_hasKnownFileContents = false;
-    m_lastKnownFileText.clear();
+    m_knownTextHash = hashUtf16(QString());
+    m_knownTextLength = 0;
 }
 
 void Backend::writeRecovery() {
@@ -1104,9 +1380,21 @@ void Backend::writeRecovery() {
     QSaveFile file(path);
     if (!file.open(QIODevice::WriteOnly))
         return;
-    const QJsonObject recovery{{QStringLiteral("fileUrl"), m_fileUrl.toString()},
-                               {QStringLiteral("text"), currentDocumentText()}};
-    file.write(QJsonDocument(recovery).toJson(QJsonDocument::Compact));
+    file.write("{\"fileUrl\":\"");
+    writeJsonEscapedUtf8(file, m_fileUrl.toString().toUtf8());
+    file.write("\",\"text\":\"");
+    if (m_document) {
+        bool first = true;
+        for (QTextBlock block = m_document->begin(); block.isValid(); block = block.next()) {
+            if (!first)
+                file.write("\\n", 2);
+            first = false;
+            const QString blockText = block.text();
+            if (!blockText.isEmpty())
+                writeJsonEscapedUtf8(file, blockText.toUtf8());
+        }
+    }
+    file.write("\"}");
     file.commit();
 }
 
@@ -1126,7 +1414,9 @@ void Backend::restoreRecovery() {
     QFile diskFile(recoveredUrl.toLocalFile());
     if (recoveredUrl.isLocalFile() && diskFile.open(QIODevice::ReadOnly | QIODevice::Text)) {
         const QByteArray contents = diskFile.readAll();
-        setKnownFileContents(contents, QString::fromUtf8(contents));
+        const QString text = QString::fromUtf8(contents);
+        setKnownFileFingerprint(hashBytes(contents), contents.size(),
+                                hashUtf16(text), text.size());
     } else {
         clearKnownFileContents();
     }
@@ -1343,8 +1633,9 @@ QUrl Backend::suggestedSaveUrl() const {
     const QDir directory = savedDirectory.isEmpty() || !QDir(savedDirectory).exists()
         ? QDir::home()
         : QDir(savedDirectory);
+    const QString firstLine = m_document ? m_document->firstBlock().text() : QString();
     return QUrl::fromLocalFile(
-        directory.filePath(suggestedFileName(currentDocumentText())));
+        directory.filePath(suggestedFileName(firstLine)));
 }
 
 // toPlainText() turns non-breaking spaces into spaces and line separators
@@ -1422,10 +1713,10 @@ void Backend::refreshWordCount() {
         m_wordCountAgain = true;
         return;
     }
-    // editorTextChanged keeps m_lastDocumentText current, and handing the
-    // worker that shared copy saves reading the whole document out again.
+    // Snapshot only when the debounce timer fires instead of keeping a permanent
+    // full-document copy in RAM across idle time.
     m_wordCountStale = false;
-    m_wordCountWatcher.setFuture(QtConcurrent::run(&Backend::countWords, m_lastDocumentText));
+    m_wordCountWatcher.setFuture(QtConcurrent::run(&Backend::countWords, currentDocumentText()));
 }
 
 void Backend::scheduleWordCount() {

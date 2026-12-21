@@ -106,7 +106,7 @@ Dialog {
             rowSpacing: 10
 
             Repeater {
-                model: root.shortcuts
+                model: (root.opened || root.visible) ? root.shortcuts : []
                 RowLayout {
                     Layout.fillWidth: true
                     Layout.preferredWidth: (shortcutsGrid.width

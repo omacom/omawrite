@@ -96,6 +96,9 @@ public:
     Q_INVOKABLE QString clipboardUrl() const;
     Q_INVOKABLE QString clipboardText() const;
     Q_INVOKABLE QString documentText() const { return currentDocumentText(); }
+    Q_INVOKABLE QString textRange(int start, int end) const;
+    Q_INVOKABLE int lineStart(int position) const;
+    Q_INVOKABLE int lineEnd(int position) const;
     Q_INVOKABLE bool editorTextChanged();
     Q_INVOKABLE void setCaretPosition(int position);
     Q_INVOKABLE QString linkUrlAt(int position) const;
@@ -155,7 +158,8 @@ private:
     void clearRecovery();
     bool diskMatchesKnownContents() const;
     void reportExternalChange(bool deleted);
-    void setKnownFileContents(const QByteArray &contents, const QString &text);
+    void setKnownFileFingerprint(const QByteArray &fileHash, qint64 fileByteSize,
+                                 const QByteArray &textHash, qsizetype textLength);
     void clearKnownFileContents();
     void unwatchFiles();
     void watchCurrentFile();
@@ -191,9 +195,14 @@ private:
     QPointer<QWindow> m_parentWindow;
     QPointer<MarkdownHighlighter> m_highlighter;
     int m_caretPosition = 0;
-    QString m_lastDocumentText;
-    QByteArray m_lastKnownFileContents;
-    QString m_lastKnownFileText;
+    QByteArray m_lastDocumentHash;
+    qsizetype m_lastDocumentLength = 0;
+    bool m_lastDocumentHashValid = false;
+    bool m_documentDirty = false;
+    QByteArray m_knownFileHash;
+    qint64 m_knownFileByteSize = 0;
+    QByteArray m_knownTextHash;
+    qsizetype m_knownTextLength = 0;
     bool m_hasKnownFileContents = false;
     bool m_autoSaveSuspended = false;
     bool m_autoSaveHeld = false;
@@ -207,6 +216,8 @@ private:
     QString m_themePanelBackground;
     QString m_themeSelectionForeground;
     QString m_editorFont;
+    mutable QStringList m_cachedAvailableFonts;
+    mutable bool m_availableFontsLoaded = false;
     QFileSystemWatcher m_themeWatcher;
     QTimer m_themeReloadTimer;
 };
