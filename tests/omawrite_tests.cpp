@@ -1930,10 +1930,12 @@ private slots:
         QCOMPARE(heading.at(13).fontWeight(), int(QFont::Bold));
         QCOMPARE(heading.at(20).fontWeight(), int(QFont::Bold));
 
-        // A quote keeps its colour under bold.
+        // A quote keeps its colour under bold, and that colour is the theme
+        // foreground rather than the muted marker grey.
         const auto quote = highlightedFormats(QStringLiteral("> quote **b**"));
         QCOMPARE(quote.at(10).fontWeight(), int(QFont::Bold));
         QCOMPARE(quote.at(10).foreground().color(), quote.at(3).foreground().color());
+        QCOMPARE(quote.at(3).foreground().color(), QColor(QStringLiteral("#eeeeee")));
     }
 
     void recognisesTildeFences() {

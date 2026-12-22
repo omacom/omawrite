@@ -180,7 +180,9 @@ void MarkdownHighlighter::rebuildFormats() {
         : (m_darkMode ? QColor(QStringLiteral("#eeeeee")) : QColor(QStringLiteral("#222324")));
     const QColor link = !m_customAccent.isEmpty() ? QColor(m_customAccent)
         : (m_darkMode ? QColor(QStringLiteral("#5584aa")) : QColor(QStringLiteral("#2077b2")));
-    const QColor quote = marker;
+    // Markers stay muted. Quote text is body text, so it follows the theme
+    // foreground instead of the marker grey, which disappears on dark themes.
+    const QColor quote = text;
 
     m_markerFormat = QTextCharFormat();
     m_markerFormat.setForeground(marker);
