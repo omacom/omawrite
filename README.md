@@ -44,6 +44,11 @@ is never auto-saved over its file — save it to keep it.
 The font button in the footer picks the writing font from any installed text font,
 and Omawrite remembers the choice. IBM Plex Mono is the default.
 
+By default, `Enter` inserts a blank line to start a new paragraph and `Shift+Enter`
+inserts a single line break. To swap them so `Enter` inserts a single line break
+instead, set `singleLineBreakOnEnter = true` under `[editor]` in `omawrite.conf`
+(stored via `QSettings`, default `false`).
+
 Text follows the desktop text size — `omarchy display text size`, or GNOME's
 `text-scaling-factor` — and re-flows without a restart. The default of 12px leaves
 Omawrite at the size it is designed around; larger and smaller sizes scale from there.

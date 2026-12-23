@@ -57,6 +57,7 @@ constexpr qreal textZoomSteps[] = {0.5, 0.67, 0.75, 0.9, 1.0, 1.1, 1.25, 1.5, 1.
 constexpr int textZoomStepCount = int(std::size(textZoomSteps));
 
 const QString editorFontSetting = QStringLiteral("editor/font");
+const QString singleLineBreakOnEnterSetting = QStringLiteral("editor/singleLineBreakOnEnter");
 
 // Noto ships a separate family per script, which buries every other font in
 // the picker. Offer only the core Latin families; the rest still serve as
@@ -193,6 +194,7 @@ Backend::Backend(QObject *parent) : QObject(parent) {
     m_editorFont = !savedFont.isEmpty() && QFontDatabase::hasFamily(savedFont)
         ? savedFont
         : defaultEditorFont();
+    m_singleLineBreakOnEnter = QSettings().value(singleLineBreakOnEnterSetting, false).toBool();
 
     const QString stateDirectory = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
     QDir().mkpath(stateDirectory);
@@ -868,6 +870,15 @@ void Backend::setEditorFont(const QString &family) {
     m_editorFont = family;
     QSettings().setValue(editorFontSetting, family);
     emit editorFontChanged();
+}
+
+void Backend::setSingleLineBreakOnEnter(bool enabled) {
+    if (m_singleLineBreakOnEnter == enabled)
+        return;
+
+    m_singleLineBreakOnEnter = enabled;
+    QSettings().setValue(singleLineBreakOnEnterSetting, enabled);
+    emit singleLineBreakOnEnterChanged();
 }
 
 QStringList Backend::availableFonts() const {
