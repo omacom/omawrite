@@ -3318,8 +3318,38 @@ private slots:
         shiftReturnKey();
         QCOMPARE(text(), QStringLiteral("one\n\n\ntwo"));
 
-        // Backspace deletes one newline at a time instead of closing the pair.
+        // An immediate Backspace after Shift+Enter closes the paragraph break
+        // it just inserted, matching default mode.
+        load(QStringLiteral("onetwo"), 3);
+        shiftReturnKey();
+        QCOMPARE(text(), QStringLiteral("one\n\ntwo"));
+        backspaceKey();
+        QCOMPARE(text(), QStringLiteral("onetwo"));
+        QCOMPARE(caret(), 3);
+
+        // Moving the cursor away and back clears that tracking, so Backspace
+        // deletes one newline at a time again.
+        load(QStringLiteral("onetwo"), 3);
+        shiftReturnKey();
+        QCOMPARE(text(), QStringLiteral("one\n\ntwo"));
+        QTest::keyClick(window, Qt::Key_Left);
+        QTest::keyClick(window, Qt::Key_Right);
+        QCOMPARE(caret(), 5);
+        backspaceKey();
+        QCOMPARE(text(), QStringLiteral("one\ntwo"));
+        QCOMPARE(caret(), 4);
+
+        // Backspace deletes one newline at a time on existing paragraph breaks
+        // and after pressing Enter twice.
         load(QStringLiteral("one\n\ntwo"), 5);
+        backspaceKey();
+        QCOMPARE(text(), QStringLiteral("one\ntwo"));
+        QCOMPARE(caret(), 4);
+
+        load(QStringLiteral("onetwo"), 3);
+        returnKey();
+        returnKey();
+        QCOMPARE(text(), QStringLiteral("one\n\ntwo"));
         backspaceKey();
         QCOMPARE(text(), QStringLiteral("one\ntwo"));
         QCOMPARE(caret(), 4);

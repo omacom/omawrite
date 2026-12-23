@@ -698,8 +698,13 @@ ApplicationWindow {
                     width: 1
                     color: win.textColor
                 }
+                property int lastParagraphBreakPosition: -1
                 onCursorRectangleChanged: editorFlick.ensureCursorVisible()
-                onCursorPositionChanged: backend.setCaretPosition(cursorPosition)
+                onCursorPositionChanged: {
+                    if (cursorPosition !== lastParagraphBreakPosition)
+                        lastParagraphBreakPosition = -1;
+                    backend.setCaretPosition(cursorPosition);
+                }
                 onFontChanged: backend.documentFontChanged()
 
                 // The document's own characters, where `text` turns non-breaking
@@ -786,6 +791,7 @@ ApplicationWindow {
                         return;
                     }
                     replaceSelectionWith("\n\n");
+                    lastParagraphBreakPosition = cursorPosition;
                 }
 
                 // Tab nests the list items the caret or selection touches four
@@ -999,8 +1005,10 @@ ApplicationWindow {
                         smartReturn(softBreak);
                         event.accepted = true;
                     } else if (!commandModifier && event.key === Qt.Key_Backspace
-                               && !backend.singleLineBreakOnEnter
+                               && (!backend.singleLineBreakOnEnter
+                                   || cursorPosition === lastParagraphBreakPosition)
                                && deleteParagraphBreakBehindCursor()) {
+                        lastParagraphBreakPosition = -1;
                         event.accepted = true;
                     } else if (event.matches(StandardKey.MoveToNextChar)) {
                         moveCursorVisibly(1);
@@ -1023,6 +1031,7 @@ ApplicationWindow {
 
                 onTextChanged: {
                     hoveredLinkUrl = "";
+                    lastParagraphBreakPosition = -1;
                     if (win.searchUpdating)
                         return;
                     var contentChanged = backend.editorTextChanged();
