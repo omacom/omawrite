@@ -995,9 +995,11 @@ ApplicationWindow {
                     var returnKey = event.key === Qt.Key_Return || event.key === Qt.Key_Enter;
                     var commandModifier = event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier);
                     if (returnKey && !commandModifier) {
-                        smartReturn(event.modifiers & Qt.ShiftModifier);
+                        var softBreak = Boolean(event.modifiers & Qt.ShiftModifier) !== backend.singleLineBreakOnEnter;
+                        smartReturn(softBreak);
                         event.accepted = true;
                     } else if (!commandModifier && event.key === Qt.Key_Backspace
+                               && !backend.singleLineBreakOnEnter
                                && deleteParagraphBreakBehindCursor()) {
                         event.accepted = true;
                     } else if (event.matches(StandardKey.MoveToNextChar)) {

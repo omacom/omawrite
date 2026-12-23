@@ -516,6 +516,28 @@ private slots:
         QSettings().remove(QStringLiteral("editor/font"));
     }
 
+    void remembersSingleLineBreakOnEnter() {
+        const auto cleanup = qScopeGuard([] {
+            QSettings().remove(QStringLiteral("editor/singleLineBreakOnEnter"));
+        });
+
+        {
+            Backend backend;
+            QCOMPARE(backend.singleLineBreakOnEnter(), false);
+            QSignalSpy spy(&backend, &Backend::singleLineBreakOnEnterChanged);
+            backend.setSingleLineBreakOnEnter(false);
+            QCOMPARE(spy.count(), 0);
+            backend.setSingleLineBreakOnEnter(true);
+            QCOMPARE(spy.count(), 1);
+            QCOMPARE(backend.singleLineBreakOnEnter(), true);
+        }
+
+        Backend reopened;
+        QCOMPARE(reopened.singleLineBreakOnEnter(), true);
+        reopened.setSingleLineBreakOnEnter(false);
+        QCOMPARE(Backend().singleLineBreakOnEnter(), false);
+    }
+
     void findsStrikethroughOutsideCode() {
         const auto markup = MarkdownHighlighter::inlineMarkup(QStringLiteral("a ~~gone~~ b"));
         QCOMPARE(markup.size(), 1);
@@ -3230,6 +3252,85 @@ private slots:
         backspaceKey();
         QCOMPARE(text(), QStringLiteral("one\n  two"));
         QCOMPARE(caret(), 6);
+    }
+
+    void breaksSingleLineOnReturnWhenConfigured() {
+        const auto cleanup = qScopeGuard([] {
+            QSettings().remove(QStringLiteral("editor/singleLineBreakOnEnter"));
+        });
+
+        const QString mainQmlPath = QFINDTESTDATA("../src/Main.qml");
+        QVERIFY(!mainQmlPath.isEmpty());
+
+        Backend backend;
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty(QStringLiteral("backend"), &backend);
+        QQmlComponent component(&engine, QUrl::fromLocalFile(mainQmlPath));
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        QScopedPointer<QObject> object(component.create());
+        QVERIFY2(object, qPrintable(component.errorString()));
+
+        auto *window = qobject_cast<QQuickWindow *>(object.data());
+        QVERIFY(window);
+        window->show();
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+
+        QObject *editor = window->findChild<QObject *>(QStringLiteral("sourceEditor"));
+        QVERIFY(editor);
+        QMetaObject::invokeMethod(editor, "forceActiveFocus");
+        QVERIFY(editor->property("activeFocus").toBool());
+
+        auto text = [&] { return editor->property("text").toString(); };
+        auto caret = [&] { return editor->property("cursorPosition").toInt(); };
+        auto load = [&](const QString &content, int position) {
+            editor->setProperty("text", content);
+            editor->setProperty("cursorPosition", position);
+        };
+        auto returnKey = [&] { QTest::keyClick(window, Qt::Key_Return); };
+        auto shiftReturnKey = [&] {
+            QTest::keyClick(window, Qt::Key_Return, Qt::ShiftModifier);
+        };
+        auto backspaceKey = [&] { QTest::keyClick(window, Qt::Key_Backspace); };
+
+        // By default, Enter starts a new paragraph and Shift+Enter inserts a
+        // single line break.
+        QCOMPARE(backend.singleLineBreakOnEnter(), false);
+        load(QStringLiteral("one"), 3);
+        returnKey();
+        QCOMPARE(text(), QStringLiteral("one\n\n"));
+        load(QStringLiteral("one"), 3);
+        shiftReturnKey();
+        QCOMPARE(text(), QStringLiteral("one\n"));
+
+        // With singleLineBreakOnEnter enabled, Enter inserts a single newline
+        // and Shift+Enter performs the smart paragraph break.
+        backend.setSingleLineBreakOnEnter(true);
+        load(QStringLiteral("one"), 3);
+        returnKey();
+        QCOMPARE(text(), QStringLiteral("one\n"));
+        returnKey();
+        QCOMPARE(text(), QStringLiteral("one\n\n"));
+
+        load(QStringLiteral("one"), 3);
+        shiftReturnKey();
+        QCOMPARE(text(), QStringLiteral("one\n\n"));
+        load(QStringLiteral("one\n\ntwo"), 4);
+        shiftReturnKey();
+        QCOMPARE(text(), QStringLiteral("one\n\n\ntwo"));
+
+        // Backspace deletes one newline at a time instead of closing the pair.
+        load(QStringLiteral("one\n\ntwo"), 5);
+        backspaceKey();
+        QCOMPARE(text(), QStringLiteral("one\ntwo"));
+        QCOMPARE(caret(), 4);
+
+        load(QStringLiteral("one\n\ntwo"), 3);
+        returnKey();
+        returnKey();
+        QCOMPARE(text(), QStringLiteral("one\n\n\n\ntwo"));
+        backspaceKey();
+        QCOMPARE(text(), QStringLiteral("one\n\n\ntwo"));
+        QCOMPARE(caret(), 4);
     }
 
     void translatorFallsBackToEnglish() {
