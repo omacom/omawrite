@@ -1678,6 +1678,21 @@ private slots:
         QCOMPARE(stateOf(4), int(MarkdownHighlighter::Prose));
     }
 
+    void checksOpeningFenceLengthInInsideFence() {
+        QTextDocument document;
+        document.setPlainText(QStringLiteral("````\ncode\n````\n"));
+        MarkdownHighlighter highlighter(&document);
+        highlighter.rehighlight();
+
+        Backend backend;
+        backend.m_document = &document;
+
+        QVERIFY(!backend.insideFence(0));
+        QVERIFY(!backend.insideFence(3));
+        QVERIFY(backend.insideFence(4));
+        QVERIFY(backend.insideFence(5));
+    }
+
     void readsLinkDestinationsWithParentheses() {
         QCOMPARE(MarkdownHighlighter::linkUrlAt(QStringLiteral("[a](b(c))"), 1),
                  QStringLiteral("b(c)"));

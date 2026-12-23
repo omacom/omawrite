@@ -727,7 +727,8 @@ bool Backend::insideFence(int position) const {
     const int offset = position - block.position();
     if (opensOrContinues && !afterOpening) {
         static const QRegularExpression fenceMark(QStringLiteral("[`~]"));
-        return offset >= block.text().indexOf(fenceMark) + 3;
+        const int openingLength = (block.userState() - MarkdownHighlighter::InsideFence) / 2 + 3;
+        return offset >= block.text().indexOf(fenceMark) + openingLength;
     }
     if (afterOpening && !opensOrContinues)
         return offset < block.text().length();
