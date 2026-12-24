@@ -36,6 +36,7 @@
 #include <QProcess>
 #include <QRegularExpression>
 #include <QSet>
+#include <unistd.h>
 
 class FakePortalRequest : public QObject {
     Q_OBJECT
@@ -4633,6 +4634,33 @@ private slots:
         QTRY_VERIFY(!dialog->property("opened").toBool());
         QCOMPARE(editor->property("text").toString(), QStringLiteral("returned on disk\n"));
         QVERIFY(!backend.modified());
+
+        // An unmodified file that cannot be read falls back to the prompt
+        // instead of silently hiding recovery options.
+        if (geteuid() != 0) {
+            const QFileDevice::Permissions originalPermissions = QFile::permissions(path);
+            const auto restorePermissions = qScopeGuard([&path, originalPermissions] {
+                if (QFile::exists(path))
+                    QFile::setPermissions(path, originalPermissions);
+            });
+            writeFile(path, "unreadable update\n");
+            QVERIFY(QFile::setPermissions(path, QFileDevice::Permissions()));
+            QTRY_VERIFY(dialog->property("opened").toBool());
+            QVERIFY(!dialog->property("deleted").toBool());
+            QVERIFY(!dialog->property("locallyModified").toBool());
+            QCOMPARE(reloadSpy.count(), 2);
+            QCOMPARE(editor->property("text").toString(), QStringLiteral("returned on disk\n"));
+
+            QObject *reloadButton = dialog->findChild<QObject *>(QStringLiteral("reloadButton"));
+            QVERIFY(reloadButton);
+            QVERIFY(reloadButton->property("visible").toBool());
+            QVERIFY(QFile::setPermissions(path, originalPermissions));
+            QVERIFY(QMetaObject::invokeMethod(reloadButton, "clicked"));
+            QTRY_COMPARE(reloadSpy.count(), 3);
+            QTRY_VERIFY(!dialog->property("opened").toBool());
+            QCOMPARE(editor->property("text").toString(), QStringLiteral("unreadable update\n"));
+            QVERIFY(!backend.modified());
+        }
 
         // Local edits still prompt instead of silently overwriting them.
         backend.holdAutoSave(true);

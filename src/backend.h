@@ -84,7 +84,7 @@ public:
     Q_INVOKABLE void saveAs(const QUrl &url);
     Q_INVOKABLE void setStatus(const QString &status);
     Q_INVOKABLE void discardRecovery();
-    Q_INVOKABLE void reloadFromDisk();
+    Q_INVOKABLE bool reloadFromDisk();
     Q_INVOKABLE void keepExternalVersion();
     Q_INVOKABLE void increaseTextSize();
     Q_INVOKABLE void decreaseTextSize();
@@ -135,7 +135,7 @@ signals:
 private:
     friend class OmawriteTest;
 
-    void openFile(const QUrl &url, bool reload);
+    bool openFile(const QUrl &url, bool reload);
     void loadDocumentText(const QString &text);
     qreal steppedTextZoom(int direction) const;
     void setTextZoom(qreal zoom);

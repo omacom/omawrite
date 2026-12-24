@@ -389,23 +389,23 @@ void Backend::open(const QUrl &url) {
     openFile(url, false);
 }
 
-void Backend::openFile(const QUrl &url, bool reload) {
+bool Backend::openFile(const QUrl &url, bool reload) {
     if (!url.isLocalFile()) {
         setStatus(tr("Only local files can be opened."));
-        return;
+        return false;
     }
 
     const QString targetName = QFileInfo(url.toLocalFile()).fileName();
     QFile file(url.toLocalFile());
     if (!file.open(QIODevice::ReadOnly)) {
         setStatus(tr("Could not open %1.").arg(targetName));
-        return;
+        return false;
     }
 
     const QByteArray raw = file.readAll();
     if (file.error() != QFileDevice::NoError) {
         setStatus(tr("Could not open %1.").arg(targetName));
-        return;
+        return false;
     }
     const DecodedFile decoded = decodeFileContents(raw);
     if (reload)
@@ -430,6 +430,7 @@ void Backend::openFile(const QUrl &url, bool reload) {
         emit fileReloaded();
     else
         emit fileOpened();
+    return true;
 }
 
 void Backend::save() {
@@ -488,9 +489,8 @@ void Backend::openOrStartFile(const QUrl &requestedUrl) {
     setStatus(tr("New file %1").arg(fileName()));
 }
 
-void Backend::reloadFromDisk() {
-    if (m_fileUrl.isLocalFile())
-        openFile(m_fileUrl, true);
+bool Backend::reloadFromDisk() {
+    return m_fileUrl.isLocalFile() && openFile(m_fileUrl, true);
 }
 
 void Backend::keepExternalVersion() {

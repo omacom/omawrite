@@ -381,12 +381,11 @@ ApplicationWindow {
         }
 
         function onExternalChangeDetected(deleted, locallyModified) {
-            if (!deleted && !locallyModified) {
+            if (!deleted && !locallyModified && backend.reloadFromDisk()) {
                 if (externalChangeDialog.opened || externalChangeDialog.visible) {
                     externalChangeDialog.decided = true;
                     externalChangeDialog.close();
                 }
-                backend.reloadFromDisk();
                 return;
             }
             externalChangeDialog.deleted = deleted;
