@@ -128,11 +128,14 @@ signals:
     void saveDialogRequested(const QUrl &suggestedUrl);
     void saveSucceeded();
     void fileOpened();
+    void aboutToReload();
+    void fileReloaded();
     void externalChangeDetected(bool deleted, bool locallyModified);
 
 private:
     friend class OmawriteTest;
 
+    void openFile(const QUrl &url, bool reload);
     void loadDocumentText(const QString &text);
     qreal steppedTextZoom(int direction) const;
     void setTextZoom(qreal zoom);

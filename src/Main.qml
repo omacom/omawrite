@@ -47,6 +47,11 @@ ApplicationWindow {
     property bool replaceOpen: false
     property bool awaitingPendingSave: false
     property int lastWindowVisibility: Window.Windowed
+    property bool restoringReloadView: false
+    property int savedReloadCursor: 0
+    property real savedReloadContentY: 0
+    property bool savedReloadAtBottom: false
+    property int reloadRestoreSeq: 0
 
     onVisibilityChanged: {
         if (visibility !== Window.Hidden && visibility !== Window.Minimized)
@@ -75,6 +80,13 @@ ApplicationWindow {
         pendingOpenUrl = url;
         pendingAction = "open";
         unsavedChangesDialog.open();
+    }
+
+    function applyReloadScroll() {
+        var maxAfter = Math.max(0, editorFlick.contentHeight - editorFlick.height);
+        editorFlick.scrollTo(savedReloadAtBottom
+            ? maxAfter
+            : Math.min(savedReloadContentY, maxAfter));
     }
 
     function completePendingAction() {
@@ -326,12 +338,39 @@ ApplicationWindow {
 
         // Inserting the file leaves the caret at its end; start at the top.
         function onFileOpened() {
+            win.reloadRestoreSeq += 1;
+            win.restoringReloadView = false;
             editor.cursorPosition = 0;
             editorFlick.scrollTo(0);
             if (win.searchOpen) {
                 win.searchMatchIndex = -1;
                 win.updateSearch(false);
             }
+        }
+
+        function onAboutToReload() {
+            win.savedReloadCursor = editor.cursorPosition;
+            win.savedReloadContentY = editorFlick.contentY;
+            var maxBefore = Math.max(0, editorFlick.contentHeight - editorFlick.height);
+            win.savedReloadAtBottom = maxBefore > 0 && win.savedReloadContentY >= maxBefore - 2;
+            win.restoringReloadView = true;
+            win.reloadRestoreSeq += 1;
+        }
+
+        function onFileReloaded() {
+            var seq = win.reloadRestoreSeq;
+            editor.cursorPosition = Math.min(win.savedReloadCursor, editor.length);
+            if (win.searchOpen) {
+                win.searchMatchIndex = -1;
+                win.updateSearch(false);
+            }
+            win.applyReloadScroll();
+            Qt.callLater(function() {
+                if (win.reloadRestoreSeq !== seq)
+                    return;
+                win.applyReloadScroll();
+                win.restoringReloadView = false;
+            });
         }
 
         function onSaveFailed() {
@@ -342,6 +381,14 @@ ApplicationWindow {
         }
 
         function onExternalChangeDetected(deleted, locallyModified) {
+            if (!deleted && !locallyModified) {
+                if (externalChangeDialog.opened || externalChangeDialog.visible) {
+                    externalChangeDialog.decided = true;
+                    externalChangeDialog.close();
+                }
+                backend.reloadFromDisk();
+                return;
+            }
             externalChangeDialog.deleted = deleted;
             externalChangeDialog.locallyModified = locallyModified;
             externalChangeDialog.open();
@@ -408,6 +455,7 @@ ApplicationWindow {
 
     ExternalChangeDialog {
         id: externalChangeDialog
+        objectName: "externalChangeDialog"
         darkMode: win.darkMode
         pageColor: win.pageColor
         textScale: win.textScale
@@ -698,7 +746,10 @@ ApplicationWindow {
                     width: 1
                     color: win.textColor
                 }
-                onCursorRectangleChanged: editorFlick.ensureCursorVisible()
+                onCursorRectangleChanged: {
+                    if (!win.restoringReloadView)
+                        editorFlick.ensureCursorVisible();
+                }
                 onCursorPositionChanged: backend.setCaretPosition(cursorPosition)
                 onFontChanged: backend.documentFontChanged()
 

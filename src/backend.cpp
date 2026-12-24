@@ -386,6 +386,10 @@ QString Backend::suggestedOpenDirectory() const {
 }
 
 void Backend::open(const QUrl &url) {
+    openFile(url, false);
+}
+
+void Backend::openFile(const QUrl &url, bool reload) {
     if (!url.isLocalFile()) {
         setStatus(tr("Only local files can be opened."));
         return;
@@ -404,8 +408,9 @@ void Backend::open(const QUrl &url) {
         return;
     }
     const DecodedFile decoded = decodeFileContents(raw);
+    if (reload)
+        emit aboutToReload();
     loadDocumentText(decoded.text);
-    emit fileOpened();
     clearRecovery();
     setKnownFileContents(decoded.contents, decoded.text);
     m_autoSaveSuspended = false;
@@ -421,6 +426,10 @@ void Backend::open(const QUrl &url) {
         setStatus(tr("Opened %1. Auto-save is off to keep its encoding and line endings.")
                       .arg(fileName()));
     }
+    if (reload)
+        emit fileReloaded();
+    else
+        emit fileOpened();
 }
 
 void Backend::save() {
@@ -481,7 +490,7 @@ void Backend::openOrStartFile(const QUrl &requestedUrl) {
 
 void Backend::reloadFromDisk() {
     if (m_fileUrl.isLocalFile())
-        open(m_fileUrl);
+        openFile(m_fileUrl, true);
 }
 
 void Backend::keepExternalVersion() {
