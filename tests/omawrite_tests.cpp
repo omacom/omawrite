@@ -36,6 +36,7 @@
 #include <QProcess>
 #include <QRegularExpression>
 #include <QSet>
+#include <unistd.h>
 
 class FakePortalRequest : public QObject {
     Q_OBJECT
@@ -4584,6 +4585,183 @@ private slots:
         QObject *keep = dialog->findChild<QObject *>(QStringLiteral("keepButton"));
         QVERIFY(keep);
         QTRY_VERIFY(keep->property("activeFocus").toBool());
+    }
+
+    void reloadsSilentlyWhenUnmodifiedAndPromptsOtherwise() {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const QString path = directory.filePath(QStringLiteral("notes.md"));
+        writeFile(path, "first version\n");
+
+        const QString mainQmlPath = QFINDTESTDATA("../src/Main.qml");
+        QVERIFY(!mainQmlPath.isEmpty());
+        Backend backend;
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty(QStringLiteral("backend"), &backend);
+        QQmlComponent component(&engine, QUrl::fromLocalFile(mainQmlPath));
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        QScopedPointer<QObject> object(component.create());
+        QVERIFY2(object, qPrintable(component.errorString()));
+        const auto forgetDraft = qScopeGuard([&backend] { backend.discardRecovery(); });
+        auto *window = qobject_cast<QQuickWindow *>(object.data());
+        QVERIFY(window);
+        window->show();
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        QObject *editor = window->findChild<QObject *>(QStringLiteral("sourceEditor"));
+        QObject *dialog = window->findChild<QObject *>(QStringLiteral("externalChangeDialog"));
+        QVERIFY(editor && dialog);
+
+        backend.open(QUrl::fromLocalFile(path));
+        QCOMPARE(editor->property("text").toString(), QStringLiteral("first version\n"));
+        QVERIFY(!backend.modified());
+
+        // An unmodified file reloads silently without prompting.
+        QSignalSpy reloadSpy(&backend, &Backend::fileReloaded);
+        writeFile(path, "updated externally\n");
+        QTRY_COMPARE(reloadSpy.count(), 1);
+        QCOMPARE(editor->property("text").toString(), QStringLiteral("updated externally\n"));
+        QVERIFY(!dialog->property("opened").toBool());
+        QVERIFY(!dialog->property("visible").toBool());
+        QVERIFY(!backend.modified());
+
+        // Removing the file still prompts, and if it returns while unmodified
+        // the prompt closes and the file reloads silently.
+        QVERIFY(QFile::remove(path));
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        QVERIFY(dialog->property("deleted").toBool());
+        writeFile(path, "returned on disk\n");
+        QTRY_COMPARE(reloadSpy.count(), 2);
+        QTRY_VERIFY(!dialog->property("opened").toBool());
+        QCOMPARE(editor->property("text").toString(), QStringLiteral("returned on disk\n"));
+        QVERIFY(!backend.modified());
+
+        // An unmodified file that cannot be read falls back to the prompt
+        // instead of silently hiding recovery options.
+        if (geteuid() != 0) {
+            const QFileDevice::Permissions originalPermissions = QFile::permissions(path);
+            const auto restorePermissions = qScopeGuard([&path, originalPermissions] {
+                if (QFile::exists(path))
+                    QFile::setPermissions(path, originalPermissions);
+            });
+            writeFile(path, "unreadable update\n");
+            QVERIFY(QFile::setPermissions(path, QFileDevice::Permissions()));
+            QTRY_VERIFY(dialog->property("opened").toBool());
+            QVERIFY(!dialog->property("deleted").toBool());
+            QVERIFY(!dialog->property("locallyModified").toBool());
+            QCOMPARE(reloadSpy.count(), 2);
+            QCOMPARE(editor->property("text").toString(), QStringLiteral("returned on disk\n"));
+
+            QObject *reloadButton = dialog->findChild<QObject *>(QStringLiteral("reloadButton"));
+            QVERIFY(reloadButton);
+            QVERIFY(reloadButton->property("visible").toBool());
+            QVERIFY(QFile::setPermissions(path, originalPermissions));
+            QVERIFY(QMetaObject::invokeMethod(reloadButton, "clicked"));
+            QTRY_COMPARE(reloadSpy.count(), 3);
+            QTRY_VERIFY(!dialog->property("opened").toBool());
+            QCOMPARE(editor->property("text").toString(), QStringLiteral("unreadable update\n"));
+            QVERIFY(!backend.modified());
+        }
+
+        // Local edits still prompt instead of silently overwriting them.
+        backend.holdAutoSave(true);
+        editor->setProperty("text", QStringLiteral("local draft\n"));
+        QVERIFY(backend.modified());
+        writeFile(path, "conflict on disk\n");
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        QVERIFY(!dialog->property("deleted").toBool());
+        QVERIFY(dialog->property("locallyModified").toBool());
+        QCOMPARE(editor->property("text").toString(), QStringLiteral("local draft\n"));
+        QMetaObject::invokeMethod(dialog, "close");
+    }
+
+    void preservesCursorAndScrollOnReload() {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const QString path = directory.filePath(QStringLiteral("long.md"));
+        const QString otherPath = directory.filePath(QStringLiteral("other.md"));
+        const auto makeLines = [](int count) {
+            QStringList lines;
+            lines.reserve(count);
+            for (int i = 0; i < count; ++i)
+                lines << QStringLiteral("line %1").arg(i);
+            return lines.join(QLatin1Char('\n')) + QLatin1Char('\n');
+        };
+        writeFile(path, makeLines(200).toUtf8());
+        writeFile(otherPath, makeLines(200).toUtf8());
+
+        const QString mainQmlPath = QFINDTESTDATA("../src/Main.qml");
+        QVERIFY(!mainQmlPath.isEmpty());
+        Backend backend;
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty(QStringLiteral("backend"), &backend);
+        QQmlComponent component(&engine, QUrl::fromLocalFile(mainQmlPath));
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        QScopedPointer<QObject> object(component.create());
+        QVERIFY2(object, qPrintable(component.errorString()));
+        const auto forgetDraft = qScopeGuard([&backend] { backend.discardRecovery(); });
+        auto *window = qobject_cast<QQuickWindow *>(object.data());
+        QVERIFY(window);
+        window->show();
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        QObject *editor = window->findChild<QObject *>(QStringLiteral("sourceEditor"));
+        QObject *scroll = window->findChild<QObject *>(QStringLiteral("editorScroll"));
+        QVERIFY(editor && scroll);
+
+        const auto maxScroll = [scroll] {
+            return qMax<qreal>(0.0, scroll->property("contentHeight").toReal()
+                                        - scroll->property("height").toReal());
+        };
+
+        backend.open(QUrl::fromLocalFile(path));
+        QTRY_VERIFY(maxScroll() > 500.0);
+
+        // Reloading preserves both the cursor and a scrolled viewport.
+        editor->setProperty("cursorPosition", 40);
+        QVERIFY(QMetaObject::invokeMethod(scroll, "scrollTo", Q_ARG(QVariant, 400.0)));
+        QCOMPARE(scroll->property("contentY").toReal(), 400.0);
+
+        QSignalSpy reloadSpy(&backend, &Backend::fileReloaded);
+        writeFile(path, makeLines(210).toUtf8());
+        QTRY_COMPARE(reloadSpy.count(), 1);
+        QCoreApplication::processEvents();
+        QCOMPARE(editor->property("cursorPosition").toInt(), 40);
+        QVERIFY(qAbs(scroll->property("contentY").toReal() - 400.0) <= 2.0);
+        QVERIFY(!backend.modified());
+
+        // Scrolled to the bottom, a growing file stays pinned to the bottom.
+        const qreal bottomBefore = maxScroll();
+        QVERIFY(QMetaObject::invokeMethod(scroll, "scrollTo", Q_ARG(QVariant, bottomBefore)));
+        QVERIFY(scroll->property("contentY").toReal() >= bottomBefore - 2.0);
+        writeFile(path, makeLines(260).toUtf8());
+        QTRY_COMPARE(reloadSpy.count(), 2);
+        QTRY_VERIFY(maxScroll() > bottomBefore);
+        QCoreApplication::processEvents();
+        const qreal bottomAfter = maxScroll();
+        QVERIFY(qAbs(scroll->property("contentY").toReal() - bottomAfter) <= 2.0);
+
+        // A shorter file clamps both cursor and scroll.
+        editor->setProperty("cursorPosition", editor->property("length").toInt() - 5);
+        QVERIFY(QMetaObject::invokeMethod(scroll, "scrollTo", Q_ARG(QVariant, 300.0)));
+        writeFile(path, "short\n");
+        QTRY_COMPARE(reloadSpy.count(), 3);
+        QCoreApplication::processEvents();
+        QCOMPARE(editor->property("cursorPosition").toInt(), 6);
+        QCOMPARE(scroll->property("contentY").toReal(), 0.0);
+
+        // A failed reload leaves no stale state, and an ordinary open resets to top.
+        writeFile(path, makeLines(200).toUtf8());
+        QTRY_COMPARE(reloadSpy.count(), 4);
+        QTRY_VERIFY(maxScroll() > 500.0);
+        editor->setProperty("cursorPosition", 50);
+        QVERIFY(QMetaObject::invokeMethod(scroll, "scrollTo", Q_ARG(QVariant, 300.0)));
+        QVERIFY(QFile::remove(path));
+        backend.reloadFromDisk();
+        QCOMPARE(reloadSpy.count(), 4);
+
+        backend.open(QUrl::fromLocalFile(otherPath));
+        QCoreApplication::processEvents();
+        QCOMPARE(editor->property("cursorPosition").toInt(), 0);
+        QCOMPARE(scroll->property("contentY").toReal(), 0.0);
     }
 
 private:
