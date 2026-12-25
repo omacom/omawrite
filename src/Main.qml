@@ -1070,12 +1070,17 @@ ApplicationWindow {
                     anchors.fill: parent
                     mouseEnabled: false
                     maximumTouchPoints: 1
+                    property bool tapping: false
+                    onPressed: tapping = true
+                    onUpdated: (points) => {
+                        if (Math.hypot(points[0].x - points[0].startX, points[0].y - points[0].startY) >= Qt.styleHints.startDragDistance)
+                            tapping = false;
+                    }
                     onReleased: (points) => {
-                        const point = points[0];
-                        if (Math.hypot(point.x - point.startX, point.y - point.startY) >= Qt.styleHints.startDragDistance)
+                        if (!tapping)
                             return;
                         editor.forceActiveFocus();
-                        editor.cursorPosition = editor.positionAt(point.x, point.y);
+                        editor.cursorPosition = editor.positionAt(points[0].x, points[0].y);
                         Qt.inputMethod.show();
                     }
                 }
