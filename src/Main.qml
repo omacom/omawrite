@@ -461,7 +461,7 @@ ApplicationWindow {
                 // Wheel scrolling moves contentY directly rather than
                 // flicking the Flickable, so the bar has to be told about
                 // that activity; linger briefly after the last event.
-                active: hovered || pressed || wheelScroll.running || scrollLinger.running
+                active: hovered || pressed || editorFlick.moving || wheelScroll.running || scrollLinger.running
             }
 
             // Also lingers after paging through the document from the
@@ -1064,26 +1064,19 @@ ApplicationWindow {
                 }
 
                 // Text that can be selected with the mouse keeps a finger's
-                // drag from the Flickable too, so scroll it from here.
-                DragHandler {
-                    property real startContentY
-                    acceptedDevices: PointerDevice.TouchScreen
-                    target: null
-                    xAxis.enabled: false
-                    onActiveChanged: {
-                        if (active) {
-                            editorFlick.cancelFlick();
-                            startContentY = editorFlick.contentY;
-                        } else {
-                            scrollLinger.restart();
-                            editorFlick.flick(0, centroid.velocity.y);
-                        }
-                    }
-                    onActiveTranslationChanged: {
-                        if (!active)
+                // drag to itself as well. Taking touches here leaves drags to
+                // the Flickable, which scrolls; a tap puts the cursor there.
+                MultiPointTouchArea {
+                    anchors.fill: parent
+                    mouseEnabled: false
+                    maximumTouchPoints: 1
+                    onReleased: (points) => {
+                        const point = points[0];
+                        if (Math.hypot(point.x - point.startX, point.y - point.startY) >= Qt.styleHints.startDragDistance)
                             return;
-                        scrollLinger.restart();
-                        editorFlick.scrollTo(editorFlick.clampContentY(startContentY - activeTranslation.y));
+                        editor.forceActiveFocus();
+                        editor.cursorPosition = editor.positionAt(point.x, point.y);
+                        Qt.inputMethod.show();
                     }
                 }
 

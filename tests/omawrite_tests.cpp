@@ -3665,8 +3665,20 @@ private slots:
         QCOMPARE(editor->property("cursorPosition").toInt(), 0);
         QCOMPARE(editor->property("selectedText").toString(), QString());
 
-        // A tap still puts the cursor under the finger.
+        // Held still before lifting, it stays where it was held.
         QTRY_VERIFY(!scroll->property("moving").toBool());
+        QTest::touchEvent(window, finger).press(0, from, window);
+        for (int y = 5; y <= 200; y += 5) {
+            QTest::qWait(5);
+            QTest::touchEvent(window, finger).move(0, from - QPoint(0, y), window);
+        }
+        QTest::qWait(400);
+        const qreal held = scroll->property("contentY").toReal();
+        QTest::touchEvent(window, finger).release(0, from - QPoint(0, 200), window);
+        QTest::qWait(200);
+        QCOMPARE(scroll->property("contentY").toReal(), held);
+
+        // A tap still puts the cursor under the finger.
         QTest::touchEvent(window, finger).press(0, from, window);
         QTest::touchEvent(window, finger).release(0, from, window);
         QTRY_VERIFY(editor->property("cursorPosition").toInt() > 0);
