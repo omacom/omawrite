@@ -927,7 +927,7 @@ std::optional<MarkdownHighlighter::ImageReference> MarkdownHighlighter::imageAt(
         }
 
         if (!valid || pos >= len || text.at(pos) != QLatin1Char(')')
-                || codeSpanEndAt(code, pos) >= 0 || dest.trimmed().isEmpty()) {
+                || codeSpanEndAt(code, pos) >= 0 || dest.isEmpty()) {
             bang = int(text.indexOf(QLatin1String("!["), bang + 2));
             continue;
         }

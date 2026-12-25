@@ -6,6 +6,7 @@
 #include <QSemaphore>
 #include <QFont>
 #include <QImage>
+#include <QImageReader>
 #include <QAbstractTextDocumentLayout>
 #include <QTextBlock>
 #include <QTextDocument>
@@ -4661,6 +4662,8 @@ private slots:
 
         const QString settingsPath = dir.filePath(QStringLiteral("images/settings.png"));
         const QString spacedPath = dir.filePath(QStringLiteral("images/my shot.png"));
+        const QString trailSiblingPath = dir.filePath(QStringLiteral("images/trail.png"));
+        const QString trailingSpacePath = dir.filePath(QStringLiteral("images/trail.png "));
         const QString corruptPath = dir.filePath(QStringLiteral("corrupt.png"));
 
         QImage settingsImage(24, 16, QImage::Format_RGB32);
@@ -4671,12 +4674,17 @@ private slots:
         spacedImage.fill(QColor(QStringLiteral("#669933")));
         QVERIFY(spacedImage.save(spacedPath, "PNG"));
 
+        QVERIFY(settingsImage.save(trailSiblingPath, "PNG"));
+        QVERIFY(spacedImage.save(trailingSpacePath, "PNG"));
+
         writeFile(corruptPath, "not a valid png");
 
         const QString docPath = dir.filePath(QStringLiteral("doc.md"));
         const QString content = QStringLiteral(
             "![Settings](images/settings.png)\n"
             "![Spaced](images/my%20shot.png)\n"
+            "![Trail](<images/trail.png >)\n"
+            "![TrailMissing](<images/settings.png >)\n"
             "![Missing](images/missing.png)\n"
             "![Corrupt](corrupt.png)\n"
             "![Remote](https://example.com/a.png)\n"
@@ -4710,6 +4718,24 @@ private slots:
         QCOMPARE(encoded.value(QStringLiteral("url")).toUrl(), QUrl::fromLocalFile(spacedPath));
         QCOMPARE(encoded.value(QStringLiteral("displayPath")).toString(),
                  QStringLiteral("images/my%20shot.png"));
+
+        // Literal trailing spaces in angle-bracketed destinations are part of
+        // the filename and must not be trimmed to a sibling file.
+        const QVariantMap trail = at(QStringLiteral("![Trail]"));
+        QVERIFY(trail.value(QStringLiteral("found")).toBool());
+        QVERIFY(trail.value(QStringLiteral("ok")).toBool());
+        QCOMPARE(trail.value(QStringLiteral("displayPath")).toString(),
+                 QStringLiteral("images/trail.png "));
+        QCOMPARE(trail.value(QStringLiteral("resolvedPath")).toString(), trailingSpacePath);
+        QCOMPARE(trail.value(QStringLiteral("url")).toUrl(),
+                 QUrl::fromLocalFile(trailingSpacePath));
+        QVERIFY(trail.value(QStringLiteral("resolvedPath")).toString() != trailSiblingPath);
+
+        const QVariantMap trailMissing = at(QStringLiteral("![TrailMissing]"));
+        QVERIFY(trailMissing.value(QStringLiteral("found")).toBool());
+        QVERIFY(!trailMissing.value(QStringLiteral("ok")).toBool());
+        QVERIFY(trailMissing.value(QStringLiteral("error")).toString().contains(
+            QStringLiteral("images/settings.png ")));
 
         const QVariantMap missing = at(QStringLiteral("![Missing]"));
         QVERIFY(missing.value(QStringLiteral("found")).toBool());
@@ -4778,9 +4804,18 @@ private slots:
         image.fill(QColor(QStringLiteral("#225588")));
         QVERIFY(image.save(imagePath, "PNG"));
 
+        // A truncated PNG keeps a valid signature + IHDR header so
+        // QImageReader::canRead() returns true, while decoding fails in QML.
+        const QString truncatedPath = dir.filePath(QStringLiteral("images/truncated.png"));
+        const QByteArray validPng = readFile(imagePath);
+        QVERIFY(validPng.size() > 33);
+        writeFile(truncatedPath, validPng.left(33));
+        QVERIFY(QImageReader(truncatedPath).canRead());
+
         const QString docPath = dir.filePath(QStringLiteral("notes.md"));
         const QString docText = QStringLiteral(
-            "Intro line\n\n![Settings panel](images/settings.png)\n\nOutro line\n");
+            "Intro line\n\n![Settings panel](images/settings.png)\n\n"
+            "![Broken shot](images/truncated.png)\n\nOutro line\n");
         writeFile(docPath, docText.toUtf8());
 
         BindingLoopCounter bindingLoops;
@@ -4853,6 +4888,28 @@ private slots:
         QTest::keyClick(window, Qt::Key_I, Qt::ControlModifier | Qt::ShiftModifier);
         QVERIFY(!dialog->property("opened").toBool());
         QCOMPARE(backend.status(), QStringLiteral("No image link at cursor"));
+
+        // A truncated PNG that passes QImageReader::canRead() shows an error
+        // message in the dialog instead of a blank frame, and Escape still
+        // restores focus and caret position.
+        const int brokenCaret = int(docText.indexOf(QStringLiteral("Broken"))) + 2;
+        editor->setProperty("cursorPosition", brokenCaret);
+        QTest::keyClick(window, Qt::Key_I, Qt::ControlModifier | Qt::ShiftModifier);
+        QTRY_VERIFY(dialog->property("opened").toBool());
+
+        QObject *errorLabel = dialog->findChild<QObject *>(QStringLiteral("previewErrorLabel"));
+        QVERIFY(errorLabel);
+        QTRY_COMPARE(previewImage->property("status").toInt(), 3); // Image.Error
+        QVERIFY(!previewImage->property("visible").toBool());
+        QVERIFY(errorLabel->property("visible").toBool());
+        QCOMPARE(errorLabel->property("text").toString(),
+                 QStringLiteral("Could not read image: images/truncated.png"));
+
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!dialog->property("visible").toBool());
+        QTRY_VERIFY(editor->property("activeFocus").toBool());
+        QCOMPARE(editor->property("cursorPosition").toInt(), brokenCaret);
+        QVERIFY(dialog->property("imageUrl").toUrl().isEmpty());
 
         QCOMPARE(bindingLoops.count(), 0);
     }

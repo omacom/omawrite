@@ -19,10 +19,12 @@ Dialog {
     property int containerWidth: 1280
     property int containerHeight: 820
 
+    readonly property bool loadFailed: previewImage.status === Image.Error
     readonly property int maxDialogWidth: Math.max(0, Math.min(Math.round(containerWidth * 0.85), containerWidth - 48))
     readonly property int maxDialogHeight: Math.max(0, Math.min(Math.round(containerHeight * 0.85), containerHeight - 48))
     readonly property int minDialogWidth: Math.min(Math.round(360 * textScale), maxDialogWidth)
-    readonly property real naturalWidth: previewImage.implicitWidth > 0 ? previewImage.implicitWidth : Math.round(480 * textScale)
+    readonly property real naturalWidth: loadFailed ? Math.max(1, minDialogWidth - 48)
+        : (previewImage.implicitWidth > 0 ? previewImage.implicitWidth : Math.round(480 * textScale))
     readonly property real naturalHeight: previewImage.implicitHeight > 0 ? previewImage.implicitHeight : Math.round(320 * textScale)
     readonly property real availableImageWidth: Math.max(1, maxDialogWidth - 48)
     readonly property real availableImageHeight: Math.max(1, maxDialogHeight - Math.round(160 * textScale))
@@ -35,7 +37,9 @@ Dialog {
     implicitWidth: Math.max(minDialogWidth, Math.round(naturalWidth * imageFitScale) + 48)
     implicitHeight: header.implicitHeight + footer.implicitHeight
                     + topPadding + bottomPadding
-                    + Math.max(1, Math.round(naturalHeight * imageFitScale))
+                    + (loadFailed
+                       ? Math.max(Math.round(72 * textScale), previewErrorLabel.implicitHeight + 24)
+                       : Math.max(1, Math.round(naturalHeight * imageFitScale)))
     width: Math.max(0, Math.min(implicitWidth, maxDialogWidth))
     height: Math.max(0, Math.min(implicitHeight, maxDialogHeight))
     x: Math.round((containerWidth - width) / 2)
@@ -101,11 +105,14 @@ Dialog {
     }
 
     contentItem: Item {
+        LayoutMirroring.enabled: Qt.application.layoutDirection === Qt.RightToLeft
+        LayoutMirroring.childrenInherit: true
         clip: true
 
         Image {
             id: previewImage
             objectName: "previewImage"
+            visible: !root.loadFailed
             anchors.centerIn: parent
             width: Math.min(parent.width, implicitWidth > 0 ? implicitWidth : parent.width)
             height: Math.min(parent.height, implicitHeight > 0 ? implicitHeight : parent.height)
@@ -114,6 +121,22 @@ Dialog {
             asynchronous: false
             cache: false
             source: root.imageUrl
+        }
+
+        Label {
+            id: previewErrorLabel
+            objectName: "previewErrorLabel"
+            visible: root.loadFailed
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            horizontalAlignment: Text.AlignHCenter
+            text: qsTr("Could not read image: %1").arg(root.displayPath)
+            textFormat: Text.PlainText
+            color: root.textColor
+            font.family: "IBM Plex Mono"
+            font.pixelSize: Math.round(13 * root.textScale)
+            wrapMode: Text.Wrap
         }
     }
 

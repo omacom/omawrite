@@ -735,7 +735,9 @@ QVariantMap Backend::localImageAt(int position) const {
     if (!image)
         return notFound();
 
-    const QString target = image->target.trimmed();
+    const QString &target = image->target;
+    if (target.isEmpty())
+        return notFound();
     QVariantMap result{
         {QStringLiteral("found"), true},
         {QStringLiteral("ok"), false},
