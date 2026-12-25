@@ -461,7 +461,7 @@ ApplicationWindow {
                 // Wheel scrolling moves contentY directly rather than
                 // flicking the Flickable, so the bar has to be told about
                 // that activity; linger briefly after the last event.
-                active: hovered || pressed || wheelScroll.running || scrollLinger.running
+                active: hovered || pressed || editorFlick.moving || wheelScroll.running || scrollLinger.running
             }
 
             // Also lingers after paging through the document from the
@@ -1061,6 +1061,28 @@ ApplicationWindow {
                             return backend.linkUrlAt(position);
                     }
                     return "";
+                }
+
+                // Text that can be selected with the mouse keeps a finger's
+                // drag to itself as well. Taking touches here leaves drags to
+                // the Flickable, which scrolls; a tap puts the cursor there.
+                MultiPointTouchArea {
+                    anchors.fill: parent
+                    mouseEnabled: false
+                    maximumTouchPoints: 1
+                    property bool tapping: false
+                    onPressed: tapping = true
+                    onUpdated: (points) => {
+                        if (Math.hypot(points[0].x - points[0].startX, points[0].y - points[0].startY) >= Qt.styleHints.startDragDistance)
+                            tapping = false;
+                    }
+                    onReleased: (points) => {
+                        if (!tapping)
+                            return;
+                        editor.forceActiveFocus();
+                        editor.cursorPosition = editor.positionAt(points[0].x, points[0].y);
+                        Qt.inputMethod.show();
+                    }
                 }
 
                 MouseArea {
