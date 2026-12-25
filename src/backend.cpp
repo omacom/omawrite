@@ -10,6 +10,7 @@
 #include <QFont>
 #include <QFontDatabase>
 #include <QGuiApplication>
+#include <QImageReader>
 #include <QMimeData>
 #include <QProcess>
 #include <QPrintDialog>
@@ -705,6 +706,100 @@ QString Backend::linkUrlAt(int position) const {
         return {};
 
     return MarkdownHighlighter::linkUrlAt(block.text(), clamped - block.position());
+}
+
+QVariantMap Backend::localImageAt(int position) const {
+    const auto notFound = []() -> QVariantMap {
+        return {{QStringLiteral("found"), false},
+                {QStringLiteral("ok"), false}};
+    };
+
+    if (!m_document)
+        return notFound();
+
+    const int last = m_document->characterCount() - 1;
+    if (last < 0)
+        return notFound();
+
+    const int clamped = qBound(0, position, last);
+    const QTextBlock block = m_document->findBlock(clamped);
+    if (!block.isValid())
+        return notFound();
+
+    // Fenced code is literal, so nothing in it is an image link.
+    if (block.userState() >= MarkdownHighlighter::InsideFence
+            || block.previous().userState() >= MarkdownHighlighter::InsideFence)
+        return notFound();
+
+    const auto image = MarkdownHighlighter::imageAt(block.text(), clamped - block.position());
+    if (!image)
+        return notFound();
+
+    const QString target = image->target.trimmed();
+    QVariantMap result{
+        {QStringLiteral("found"), true},
+        {QStringLiteral("ok"), false},
+        {QStringLiteral("alt"), image->alt},
+        {QStringLiteral("displayPath"), target},
+        {QStringLiteral("resolvedPath"), QString()},
+        {QStringLiteral("url"), QUrl()},
+        {QStringLiteral("error"), QString()},
+    };
+
+    QString localPath;
+    static const QRegularExpression schemeRe(QStringLiteral("^([A-Za-z][A-Za-z0-9+.-]*):"));
+    const QRegularExpressionMatch schemeMatch = schemeRe.match(target);
+    if (schemeMatch.hasMatch()) {
+        const QString scheme = schemeMatch.captured(1).toLower();
+        if (scheme != QStringLiteral("file")) {
+            result[QStringLiteral("error")] = tr("Only local images can be previewed.");
+            return result;
+        }
+        const QUrl fileUrl(target);
+        if (!fileUrl.isValid() || !fileUrl.isLocalFile()) {
+            result[QStringLiteral("error")] = tr("Only local images can be previewed.");
+            return result;
+        }
+        localPath = QDir::cleanPath(fileUrl.toLocalFile());
+    } else if (QDir::isAbsolutePath(target)) {
+        localPath = QDir::cleanPath(target);
+        if (!QFileInfo::exists(localPath)) {
+            const QString decoded = QDir::cleanPath(QUrl::fromPercentEncoding(target.toUtf8()));
+            if (QFileInfo::exists(decoded))
+                localPath = decoded;
+        }
+    } else {
+        if (!m_fileUrl.isValid() || !m_fileUrl.isLocalFile()) {
+            result[QStringLiteral("error")] =
+                tr("Save the document first to preview relative images.");
+            return result;
+        }
+        const QDir baseDir(QFileInfo(m_fileUrl.toLocalFile()).absolutePath());
+        localPath = QDir::cleanPath(baseDir.filePath(target));
+        if (!QFileInfo::exists(localPath)) {
+            const QString decoded = QDir::cleanPath(
+                baseDir.filePath(QUrl::fromPercentEncoding(target.toUtf8())));
+            if (QFileInfo::exists(decoded))
+                localPath = decoded;
+        }
+    }
+
+    const QFileInfo info(localPath);
+    result[QStringLiteral("resolvedPath")] = info.absoluteFilePath();
+    if (!info.exists() || !info.isFile()) {
+        result[QStringLiteral("error")] = tr("Image file not found: %1").arg(target);
+        return result;
+    }
+
+    QImageReader reader(info.absoluteFilePath());
+    if (!reader.canRead()) {
+        result[QStringLiteral("error")] = tr("Could not read image: %1").arg(info.fileName());
+        return result;
+    }
+
+    result[QStringLiteral("ok")] = true;
+    result[QStringLiteral("url")] = QUrl::fromLocalFile(info.absoluteFilePath());
+    return result;
 }
 
 int Backend::cursorPositionStep(int position, int direction) const

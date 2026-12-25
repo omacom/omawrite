@@ -18,6 +18,44 @@ bool hasInlineDelimiters(const QString &text) {
         || text.contains(QLatin1Char('[')) || text.contains(QLatin1Char('~'));
 }
 
+bool isAsciiPunctuation(QChar c) {
+    const ushort u = c.unicode();
+    return (u >= '!' && u <= '/')
+        || (u >= ':' && u <= '@')
+        || (u >= '[' && u <= '`')
+        || (u >= '{' && u <= '~');
+}
+
+bool isEscaped(const QString &text, int position) {
+    int backslashes = 0;
+    for (int i = position - 1; i >= 0 && text.at(i) == QLatin1Char('\\'); --i)
+        ++backslashes;
+    return backslashes % 2 != 0;
+}
+
+int codeSpanEndAt(const QList<MarkdownHighlighter::Span> &code, int position) {
+    for (const auto &span : code) {
+        if (position >= span.start && position < span.start + span.length)
+            return span.start + span.length;
+    }
+    return -1;
+}
+
+QString unescapeMarkdownPunctuation(const QString &text) {
+    QString out;
+    out.reserve(text.size());
+    const int len = int(text.size());
+    for (int i = 0; i < len; ++i) {
+        if (text.at(i) == QLatin1Char('\\') && i + 1 < len && isAsciiPunctuation(text.at(i + 1))) {
+            out.append(text.at(i + 1));
+            ++i;
+            continue;
+        }
+        out.append(text.at(i));
+    }
+    return out;
+}
+
 } // namespace
 
 MarkdownHighlighter::MarkdownHighlighter(QTextDocument *document)
@@ -730,4 +768,177 @@ QString MarkdownHighlighter::linkUrlAt(const QString &text, int position) {
             .replace(escapedPunctuation, QStringLiteral("\\1"));
     }
     return {};
+}
+
+std::optional<MarkdownHighlighter::ImageReference> MarkdownHighlighter::imageAt(
+    const QString &text, int position) {
+    const int len = int(text.length());
+    if (position < 0 || position > len)
+        return std::nullopt;
+    if (!text.contains(QLatin1String("![")) || !text.contains(QLatin1String("](")))
+        return std::nullopt;
+
+    const QList<Span> code = codeSpans(text);
+    int bang = int(text.indexOf(QLatin1String("![")));
+    while (bang >= 0) {
+        if (isEscaped(text, bang)
+                || codeSpanEndAt(code, bang) >= 0
+                || codeSpanEndAt(code, bang + 1) >= 0) {
+            bang = int(text.indexOf(QLatin1String("!["), bang + 2));
+            continue;
+        }
+
+        // Parse [alt], respecting inline code spans, backslash escapes, and balanced brackets.
+        int closeBracket = -1;
+        int bracketDepth = 0;
+        for (int i = bang + 2; i < len;) {
+            const int codeEnd = codeSpanEndAt(code, i);
+            if (codeEnd >= 0) {
+                i = codeEnd;
+                continue;
+            }
+            const QChar c = text.at(i);
+            if (c == QLatin1Char('\\') && i + 1 < len) {
+                i += 2;
+                continue;
+            }
+            if (c == QLatin1Char('[')) {
+                ++bracketDepth;
+            } else if (c == QLatin1Char(']')) {
+                if (bracketDepth == 0) {
+                    closeBracket = i;
+                    break;
+                }
+                --bracketDepth;
+            }
+            ++i;
+        }
+
+        if (closeBracket < 0 || closeBracket + 1 >= len
+                || text.at(closeBracket + 1) != QLatin1Char('(')
+                || codeSpanEndAt(code, closeBracket) >= 0
+                || codeSpanEndAt(code, closeBracket + 1) >= 0) {
+            bang = int(text.indexOf(QLatin1String("!["), bang + 2));
+            continue;
+        }
+
+        int pos = closeBracket + 2;
+        while (pos < len && (text.at(pos) == QLatin1Char(' ') || text.at(pos) == QLatin1Char('\t')))
+            ++pos;
+
+        QString dest;
+        bool valid = pos < len;
+        if (valid && text.at(pos) == QLatin1Char('<')) {
+            ++pos;
+            bool closedAngle = false;
+            while (pos < len) {
+                const QChar c = text.at(pos);
+                if (c == QLatin1Char('\\') && pos + 1 < len) {
+                    const QChar next = text.at(pos + 1);
+                    if (isAsciiPunctuation(next) || next == QLatin1Char(' ')) {
+                        dest.append(next);
+                        pos += 2;
+                        continue;
+                    }
+                }
+                if (c == QLatin1Char('>')) {
+                    closedAngle = true;
+                    ++pos;
+                    break;
+                }
+                if (c == QLatin1Char('<') || c == QLatin1Char('\n') || c == QLatin1Char('\r'))
+                    break;
+                dest.append(c);
+                ++pos;
+            }
+            valid = closedAngle;
+        } else if (valid) {
+            int parenDepth = 0;
+            while (pos < len) {
+                const QChar c = text.at(pos);
+                if (c == QLatin1Char('\\') && pos + 1 < len) {
+                    const QChar next = text.at(pos + 1);
+                    if (isAsciiPunctuation(next) || next == QLatin1Char(' ')) {
+                        dest.append(next);
+                        pos += 2;
+                        continue;
+                    }
+                }
+                if (c.isSpace())
+                    break;
+                if (c == QLatin1Char('(')) {
+                    ++parenDepth;
+                    dest.append(c);
+                } else if (c == QLatin1Char(')')) {
+                    if (parenDepth == 0)
+                        break;
+                    --parenDepth;
+                    dest.append(c);
+                } else {
+                    dest.append(c);
+                }
+                ++pos;
+            }
+            valid = parenDepth == 0;
+        }
+
+        if (valid) {
+            const int wsStart = pos;
+            while (pos < len && (text.at(pos) == QLatin1Char(' ') || text.at(pos) == QLatin1Char('\t')))
+                ++pos;
+            const bool hadWhitespace = pos > wsStart;
+            if (pos >= len) {
+                valid = false;
+            } else if (text.at(pos) != QLatin1Char(')')) {
+                const QChar opening = text.at(pos);
+                const QChar closing = opening == QLatin1Char('"') ? QLatin1Char('"')
+                    : opening == QLatin1Char('\'') ? QLatin1Char('\'')
+                    : opening == QLatin1Char('(') ? QLatin1Char(')')
+                                                  : QChar();
+                if (!hadWhitespace || closing.isNull()) {
+                    valid = false;
+                } else {
+                    ++pos;
+                    bool closedTitle = false;
+                    while (pos < len) {
+                        const QChar c = text.at(pos);
+                        if (c == QLatin1Char('\\') && pos + 1 < len) {
+                            pos += 2;
+                            continue;
+                        }
+                        if (c == closing) {
+                            closedTitle = true;
+                            ++pos;
+                            break;
+                        }
+                        if (opening == QLatin1Char('(') && c == QLatin1Char('('))
+                            break;
+                        ++pos;
+                    }
+                    if (!closedTitle) {
+                        valid = false;
+                    } else {
+                        while (pos < len && (text.at(pos) == QLatin1Char(' ')
+                                             || text.at(pos) == QLatin1Char('\t')))
+                            ++pos;
+                    }
+                }
+            }
+        }
+
+        if (!valid || pos >= len || text.at(pos) != QLatin1Char(')')
+                || codeSpanEndAt(code, pos) >= 0 || dest.trimmed().isEmpty()) {
+            bang = int(text.indexOf(QLatin1String("!["), bang + 2));
+            continue;
+        }
+
+        const int wholeEnd = pos + 1;
+        if (position >= bang && position <= wholeEnd) {
+            const QString rawAlt = text.mid(bang + 2, closeBracket - (bang + 2));
+            return ImageReference{unescapeMarkdownPunctuation(rawAlt), dest};
+        }
+        bang = int(text.indexOf(QLatin1String("!["), wholeEnd));
+    }
+
+    return std::nullopt;
 }

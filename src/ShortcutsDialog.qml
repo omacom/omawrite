@@ -33,6 +33,7 @@ Dialog {
         { key: "Ctrl+I", desc: qsTr("Italic") },
         { key: "Ctrl+Shift+X", desc: qsTr("Strikethrough") },
         { key: "Ctrl+K", desc: qsTr("Link") },
+        { key: "Ctrl+Shift+I", desc: qsTr("Preview Image") },
         { key: "Ctrl+Shift+C", desc: qsTr("Copy as HTML") },
         { key: "Ctrl+= / Ctrl++", desc: qsTr("Increase Text Size") },
         { key: "Ctrl+-", desc: qsTr("Decrease Text Size") },

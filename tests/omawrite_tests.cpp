@@ -5,6 +5,7 @@
 #include <QSignalSpy>
 #include <QSemaphore>
 #include <QFont>
+#include <QImage>
 #include <QAbstractTextDocumentLayout>
 #include <QTextBlock>
 #include <QTextDocument>
@@ -4584,6 +4585,276 @@ private slots:
         QObject *keep = dialog->findChild<QObject *>(QStringLiteral("keepButton"));
         QVERIFY(keep);
         QTRY_VERIFY(keep->property("activeFocus").toBool());
+    }
+
+    void findsMarkdownImageAtPosition() {
+        const QString line = QStringLiteral("Before ![alt](images/settings.png) after");
+        const int start = int(line.indexOf(QStringLiteral("![")));
+        const int end = int(line.indexOf(QLatin1Char(')'))) + 1;
+
+        for (int pos : {start, start + 3, int(line.indexOf(QStringLiteral("settings"))), end - 1, end}) {
+            const auto ref = MarkdownHighlighter::imageAt(line, pos);
+            QVERIFY2(ref.has_value(), qPrintable(QStringLiteral("missing at %1").arg(pos)));
+            QCOMPARE(ref->alt, QStringLiteral("alt"));
+            QCOMPARE(ref->target, QStringLiteral("images/settings.png"));
+        }
+
+        for (int pos : {-1, 0, start - 1, end + 1, int(line.length()) + 1})
+            QVERIFY(!MarkdownHighlighter::imageAt(line, pos).has_value());
+
+        const auto emptyAlt = MarkdownHighlighter::imageAt(QStringLiteral("![](pic.png)"), 0);
+        QVERIFY(emptyAlt.has_value());
+        QCOMPARE(emptyAlt->alt, QString());
+        QCOMPARE(emptyAlt->target, QStringLiteral("pic.png"));
+
+        const auto angle = MarkdownHighlighter::imageAt(
+            QStringLiteral("![alt](<images/my shot.png>)"), 10);
+        QVERIFY(angle.has_value());
+        QCOMPARE(angle->alt, QStringLiteral("alt"));
+        QCOMPARE(angle->target, QStringLiteral("images/my shot.png"));
+
+        const auto parens = MarkdownHighlighter::imageAt(
+            QStringLiteral("![alt](img(1).png)"), 9);
+        QVERIFY(parens.has_value());
+        QCOMPARE(parens->target, QStringLiteral("img(1).png"));
+
+        const auto escaped = MarkdownHighlighter::imageAt(
+            QStringLiteral(R"(![a\]b](img\ 1.png))"), 5);
+        QVERIFY(escaped.has_value());
+        QCOMPARE(escaped->alt, QStringLiteral("a]b"));
+        QCOMPARE(escaped->target, QStringLiteral("img 1.png"));
+
+        const auto escapedParens = MarkdownHighlighter::imageAt(
+            QStringLiteral(R"(![alt](img\(1\).png))"), 5);
+        QVERIFY(escapedParens.has_value());
+        QCOMPARE(escapedParens->target, QStringLiteral("img(1).png"));
+
+        for (const QString &titled : {
+                 QStringLiteral(R"(![alt](pic.png "Caption"))"),
+                 QStringLiteral(R"(![alt](pic.png 'Caption'))"),
+                 QStringLiteral(R"(![alt](pic.png (Caption)))"),
+             }) {
+            const auto ref = MarkdownHighlighter::imageAt(titled, 4);
+            QVERIFY2(ref.has_value(), qPrintable(titled));
+            QCOMPARE(ref->alt, QStringLiteral("alt"));
+            QCOMPARE(ref->target, QStringLiteral("pic.png"));
+        }
+
+        // Inline code spans, escaped openers, and plain links are ignored.
+        const QString codeLine = QStringLiteral("`![alt](pic.png)`");
+        for (int pos : {0, 1, 5, 16})
+            QVERIFY(!MarkdownHighlighter::imageAt(codeLine, pos).has_value());
+
+        const QString escapedBang = QStringLiteral(R"(\![alt](pic.png))");
+        for (int pos : {0, 1, 5})
+            QVERIFY(!MarkdownHighlighter::imageAt(escapedBang, pos).has_value());
+
+        const QString plainLink = QStringLiteral("[text](pic.png)");
+        for (int pos : {0, 2, 8, int(plainLink.length())})
+            QVERIFY(!MarkdownHighlighter::imageAt(plainLink, pos).has_value());
+    }
+
+    void resolvesLocalImagesAtCaret() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QVERIFY(QDir(dir.path()).mkpath(QStringLiteral("images")));
+
+        const QString settingsPath = dir.filePath(QStringLiteral("images/settings.png"));
+        const QString spacedPath = dir.filePath(QStringLiteral("images/my shot.png"));
+        const QString corruptPath = dir.filePath(QStringLiteral("corrupt.png"));
+
+        QImage settingsImage(24, 16, QImage::Format_RGB32);
+        settingsImage.fill(QColor(QStringLiteral("#336699")));
+        QVERIFY(settingsImage.save(settingsPath, "PNG"));
+
+        QImage spacedImage(16, 12, QImage::Format_RGB32);
+        spacedImage.fill(QColor(QStringLiteral("#669933")));
+        QVERIFY(spacedImage.save(spacedPath, "PNG"));
+
+        writeFile(corruptPath, "not a valid png");
+
+        const QString docPath = dir.filePath(QStringLiteral("doc.md"));
+        const QString content = QStringLiteral(
+            "![Settings](images/settings.png)\n"
+            "![Spaced](images/my%20shot.png)\n"
+            "![Missing](images/missing.png)\n"
+            "![Corrupt](corrupt.png)\n"
+            "![Remote](https://example.com/a.png)\n"
+            "```\n"
+            "![Fenced](images/settings.png)\n"
+            "```\n");
+        writeFile(docPath, content.toUtf8());
+
+        Backend backend;
+        QScopedPointer<QObject> editor(makeEditor(backend));
+        QVERIFY(editor);
+        backend.open(QUrl::fromLocalFile(docPath));
+
+        const auto at = [&](const QString &needle) {
+            const int pos = int(content.indexOf(needle));
+            return backend.localImageAt(pos);
+        };
+
+        const QVariantMap rel = at(QStringLiteral("![Settings]"));
+        QVERIFY(rel.value(QStringLiteral("found")).toBool());
+        QVERIFY(rel.value(QStringLiteral("ok")).toBool());
+        QCOMPARE(rel.value(QStringLiteral("url")).toUrl(), QUrl::fromLocalFile(settingsPath));
+        QCOMPARE(rel.value(QStringLiteral("alt")).toString(), QStringLiteral("Settings"));
+        QCOMPARE(rel.value(QStringLiteral("displayPath")).toString(),
+                 QStringLiteral("images/settings.png"));
+        QCOMPARE(rel.value(QStringLiteral("resolvedPath")).toString(), settingsPath);
+
+        const QVariantMap encoded = at(QStringLiteral("![Spaced]"));
+        QVERIFY(encoded.value(QStringLiteral("found")).toBool());
+        QVERIFY(encoded.value(QStringLiteral("ok")).toBool());
+        QCOMPARE(encoded.value(QStringLiteral("url")).toUrl(), QUrl::fromLocalFile(spacedPath));
+        QCOMPARE(encoded.value(QStringLiteral("displayPath")).toString(),
+                 QStringLiteral("images/my%20shot.png"));
+
+        const QVariantMap missing = at(QStringLiteral("![Missing]"));
+        QVERIFY(missing.value(QStringLiteral("found")).toBool());
+        QVERIFY(!missing.value(QStringLiteral("ok")).toBool());
+        QVERIFY(missing.value(QStringLiteral("error")).toString().contains(
+            QStringLiteral("images/missing.png")));
+
+        const QVariantMap corrupt = at(QStringLiteral("![Corrupt]"));
+        QVERIFY(corrupt.value(QStringLiteral("found")).toBool());
+        QVERIFY(!corrupt.value(QStringLiteral("ok")).toBool());
+        QVERIFY(corrupt.value(QStringLiteral("error")).toString().contains(
+            QStringLiteral("corrupt.png")));
+
+        const QVariantMap remote = at(QStringLiteral("![Remote]"));
+        QVERIFY(remote.value(QStringLiteral("found")).toBool());
+        QVERIFY(!remote.value(QStringLiteral("ok")).toBool());
+        QVERIFY(!remote.value(QStringLiteral("error")).toString().isEmpty());
+        QVERIFY(remote.value(QStringLiteral("url")).toUrl().isEmpty());
+
+        const QVariantMap fenced = at(QStringLiteral("![Fenced]"));
+        QVERIFY(!fenced.value(QStringLiteral("found")).toBool());
+        QVERIFY(!fenced.value(QStringLiteral("ok")).toBool());
+
+        // An unsaved document cannot resolve relative paths, but still resolves
+        // absolute paths and file:// URLs.
+        Backend unsaved;
+        QScopedPointer<QObject> unsavedEditor(makeEditor(unsaved));
+        QVERIFY(unsavedEditor);
+        const QString fileUrlStr = QUrl::fromLocalFile(spacedPath).toString(QUrl::FullyEncoded);
+        const QString unsavedText = QStringLiteral("![Rel](images/settings.png)\n"
+                                                   "![Abs](<%1>)\n"
+                                                   "![File](%2)\n")
+                                        .arg(settingsPath, fileUrlStr);
+        unsavedEditor->setProperty("text", unsavedText);
+
+        const QVariantMap unsavedRel = unsaved.localImageAt(
+            int(unsavedText.indexOf(QStringLiteral("![Rel]"))));
+        QVERIFY(unsavedRel.value(QStringLiteral("found")).toBool());
+        QVERIFY(!unsavedRel.value(QStringLiteral("ok")).toBool());
+        QVERIFY(!unsavedRel.value(QStringLiteral("error")).toString().isEmpty());
+
+        const QVariantMap unsavedAbs = unsaved.localImageAt(
+            int(unsavedText.indexOf(QStringLiteral("![Abs]"))));
+        QVERIFY(unsavedAbs.value(QStringLiteral("found")).toBool());
+        QVERIFY(unsavedAbs.value(QStringLiteral("ok")).toBool());
+        QCOMPARE(unsavedAbs.value(QStringLiteral("url")).toUrl(),
+                 QUrl::fromLocalFile(settingsPath));
+
+        const QVariantMap unsavedFile = unsaved.localImageAt(
+            int(unsavedText.indexOf(QStringLiteral("![File]"))));
+        QVERIFY(unsavedFile.value(QStringLiteral("found")).toBool());
+        QVERIFY(unsavedFile.value(QStringLiteral("ok")).toBool());
+        QCOMPARE(unsavedFile.value(QStringLiteral("url")).toUrl(),
+                 QUrl::fromLocalFile(spacedPath));
+    }
+
+    void previewsLocalImageOnDemandAndRestoresFocus() {
+        const QString mainQmlPath = QFINDTESTDATA("../src/Main.qml");
+        QVERIFY(!mainQmlPath.isEmpty());
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QVERIFY(QDir(dir.path()).mkpath(QStringLiteral("images")));
+        const QString imagePath = dir.filePath(QStringLiteral("images/settings.png"));
+        QImage image(24, 16, QImage::Format_RGB32);
+        image.fill(QColor(QStringLiteral("#225588")));
+        QVERIFY(image.save(imagePath, "PNG"));
+
+        const QString docPath = dir.filePath(QStringLiteral("notes.md"));
+        const QString docText = QStringLiteral(
+            "Intro line\n\n![Settings panel](images/settings.png)\n\nOutro line\n");
+        writeFile(docPath, docText.toUtf8());
+
+        BindingLoopCounter bindingLoops;
+
+        Backend backend;
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty(QStringLiteral("backend"), &backend);
+        QQmlComponent component(&engine, QUrl::fromLocalFile(mainQmlPath));
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        QScopedPointer<QObject> object(component.create());
+        QVERIFY2(object, qPrintable(component.errorString()));
+
+        auto *window = qobject_cast<QQuickWindow *>(object.data());
+        QVERIFY(window);
+        window->show();
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QTRY_VERIFY(window->isActive());
+
+        QObject *editor = window->findChild<QObject *>(QStringLiteral("sourceEditor"));
+        QObject *dialog = window->findChild<QObject *>(QStringLiteral("imagePreviewDialog"));
+        QVERIFY(editor && dialog);
+
+        backend.open(QUrl::fromLocalFile(docPath));
+        QCOMPARE(editor->property("text").toString(), docText);
+        QVERIFY(!backend.modified());
+
+        QMetaObject::invokeMethod(editor, "forceActiveFocus");
+        QTRY_VERIFY(editor->property("activeFocus").toBool());
+
+        const int savedCaret = int(docText.indexOf(QStringLiteral("Settings"))) + 3;
+        editor->setProperty("cursorPosition", savedCaret);
+
+        QTest::keyClick(window, Qt::Key_I, Qt::ControlModifier | Qt::ShiftModifier);
+        QTRY_VERIFY(dialog->property("opened").toBool());
+
+        QObject *previewImage = dialog->findChild<QObject *>(QStringLiteral("previewImage"));
+        QObject *altLabel = dialog->findChild<QObject *>(QStringLiteral("previewAltLabel"));
+        QObject *pathLabel = dialog->findChild<QObject *>(QStringLiteral("previewPathLabel"));
+        QVERIFY(previewImage && altLabel && pathLabel);
+
+        QCOMPARE(previewImage->property("status").toInt(), 1); // Image.Ready
+        QCOMPARE(previewImage->property("implicitWidth").toInt(), 24);
+        QCOMPARE(previewImage->property("implicitHeight").toInt(), 16);
+        QCOMPARE(previewImage->property("autoTransform").toBool(), true);
+        QCOMPARE(altLabel->property("text").toString(), QStringLiteral("Settings panel"));
+        QCOMPARE(altLabel->property("visible").toBool(), true);
+        QCOMPARE(pathLabel->property("text").toString(), QStringLiteral("images/settings.png"));
+        QCOMPARE(editor->property("text").toString(), docText);
+        QVERIFY(!backend.modified());
+
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!dialog->property("visible").toBool());
+        QTRY_VERIFY(editor->property("activeFocus").toBool());
+        QCOMPARE(editor->property("cursorPosition").toInt(), savedCaret);
+        QCOMPARE(editor->property("text").toString(), docText);
+        QVERIFY(!backend.modified());
+        QVERIFY(dialog->property("imageUrl").toUrl().isEmpty());
+
+        // Pressing Ctrl+Shift+I again toggles the preview off and restores focus.
+        QTest::keyClick(window, Qt::Key_I, Qt::ControlModifier | Qt::ShiftModifier);
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        QTest::keyClick(window, Qt::Key_I, Qt::ControlModifier | Qt::ShiftModifier);
+        QTRY_VERIFY(!dialog->property("visible").toBool());
+        QTRY_VERIFY(editor->property("activeFocus").toBool());
+        QCOMPARE(editor->property("cursorPosition").toInt(), savedCaret);
+
+        // Outside an image link, the dialog stays closed and sets a status hint.
+        editor->setProperty("cursorPosition", 0);
+        QTest::keyClick(window, Qt::Key_I, Qt::ControlModifier | Qt::ShiftModifier);
+        QVERIFY(!dialog->property("opened").toBool());
+        QCOMPARE(backend.status(), QStringLiteral("No image link at cursor"));
+
+        QCOMPARE(bindingLoops.count(), 0);
     }
 
 private:
