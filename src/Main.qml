@@ -1063,6 +1063,30 @@ ApplicationWindow {
                     return "";
                 }
 
+                // Text that can be selected with the mouse keeps a finger's
+                // drag from the Flickable too, so scroll it from here.
+                DragHandler {
+                    property real startContentY
+                    acceptedDevices: PointerDevice.TouchScreen
+                    target: null
+                    xAxis.enabled: false
+                    onActiveChanged: {
+                        if (active) {
+                            editorFlick.cancelFlick();
+                            startContentY = editorFlick.contentY;
+                        } else {
+                            scrollLinger.restart();
+                            editorFlick.flick(0, centroid.velocity.y);
+                        }
+                    }
+                    onActiveTranslationChanged: {
+                        if (!active)
+                            return;
+                        scrollLinger.restart();
+                        editorFlick.scrollTo(editorFlick.clampContentY(startContentY - activeTranslation.y));
+                    }
+                }
+
                 MouseArea {
                     anchors.fill: parent
                     acceptedButtons: Qt.NoButton

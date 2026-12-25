@@ -3627,6 +3627,52 @@ private slots:
         QCOMPARE(Backend().textScale(), 1.0);
     }
 
+    void scrollsTheTextWithAFinger() {
+        const QString mainQmlPath = QFINDTESTDATA("../src/Main.qml");
+        QVERIFY(!mainQmlPath.isEmpty());
+
+        Backend backend;
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty(QStringLiteral("backend"), &backend);
+        QQmlComponent component(&engine, QUrl::fromLocalFile(mainQmlPath));
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        QScopedPointer<QObject> root(component.create());
+        QVERIFY2(root, qPrintable(component.errorString()));
+        auto *window = qobject_cast<QQuickWindow *>(root.data());
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+
+        QObject *scroll = window->findChild<QObject *>(QStringLiteral("editorScroll"));
+        QObject *editor = window->findChild<QObject *>(QStringLiteral("sourceEditor"));
+        QVERIFY(scroll && editor);
+        editor->setProperty("text", QStringLiteral("A line of words\n").repeated(300));
+        editor->setProperty("cursorPosition", 0);
+        scroll->setProperty("contentY", 0);
+        QTRY_VERIFY(scroll->property("contentHeight").toReal() > window->height() * 3);
+
+        auto *finger = QTest::createTouchDevice();
+        const QPoint from(window->width() / 2, window->height() * 3 / 4);
+        QTest::touchEvent(window, finger).press(0, from, window);
+        for (int y = 5; y <= 200; y += 5) {
+            QTest::qWait(5);
+            QTest::touchEvent(window, finger).move(0, from - QPoint(0, y), window);
+        }
+        const qreal dragged = scroll->property("contentY").toReal();
+        QVERIFY2(dragged > 150, qPrintable(QString::number(dragged)));
+        QTest::touchEvent(window, finger).release(0, from - QPoint(0, 200), window);
+        // It coasts on, and the drag neither moved the cursor nor selected.
+        QTRY_VERIFY(scroll->property("contentY").toReal() > dragged);
+        QCOMPARE(editor->property("cursorPosition").toInt(), 0);
+        QCOMPARE(editor->property("selectedText").toString(), QString());
+
+        // A tap still puts the cursor under the finger.
+        QTRY_VERIFY(!scroll->property("moving").toBool());
+        QTest::touchEvent(window, finger).press(0, from, window);
+        QTest::touchEvent(window, finger).release(0, from, window);
+        QTRY_VERIFY(editor->property("cursorPosition").toInt() > 0);
+        window->setProperty("closeConfirmed", true);
+    }
+
     void banksTouchpadScrollBeforeChangingTextSize() {
         const QString mainQmlPath = QFINDTESTDATA("../src/Main.qml");
         QVERIFY(!mainQmlPath.isEmpty());
