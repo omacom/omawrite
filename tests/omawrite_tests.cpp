@@ -4664,6 +4664,10 @@ private slots:
         const QString spacedPath = dir.filePath(QStringLiteral("images/my shot.png"));
         const QString trailSiblingPath = dir.filePath(QStringLiteral("images/trail.png"));
         const QString trailingSpacePath = dir.filePath(QStringLiteral("images/trail.png "));
+        const QString colonShotPath = dir.filePath(QStringLiteral("shot-2026-12-25T10:30:00.png"));
+        const QString figColonPath = dir.filePath(QStringLiteral("fig:1.png"));
+        const QString hashSiblingPath = dir.filePath(QStringLiteral("images/photo"));
+        const QString hashImagePath = dir.filePath(QStringLiteral("images/photo#1.png"));
         const QString corruptPath = dir.filePath(QStringLiteral("corrupt.png"));
 
         QImage settingsImage(24, 16, QImage::Format_RGB32);
@@ -4676,6 +4680,10 @@ private slots:
 
         QVERIFY(settingsImage.save(trailSiblingPath, "PNG"));
         QVERIFY(spacedImage.save(trailingSpacePath, "PNG"));
+        QVERIFY(settingsImage.save(colonShotPath, "PNG"));
+        QVERIFY(spacedImage.save(figColonPath, "PNG"));
+        QVERIFY(settingsImage.save(hashSiblingPath, "PNG"));
+        QVERIFY(spacedImage.save(hashImagePath, "PNG"));
 
         writeFile(corruptPath, "not a valid png");
 
@@ -4685,6 +4693,10 @@ private slots:
             "![Spaced](images/my%20shot.png)\n"
             "![Trail](<images/trail.png >)\n"
             "![TrailMissing](<images/settings.png >)\n"
+            "![Colon](shot-2026-12-25T10:30:00.png)\n"
+            "![Fig](fig:1.png)\n"
+            "![MissingColon](missing:2.png)\n"
+            "![DataUri](data:image/png;base64,iVBORw0KGgo=)\n"
             "![Missing](images/missing.png)\n"
             "![Corrupt](corrupt.png)\n"
             "![Remote](https://example.com/a.png)\n"
@@ -4737,6 +4749,33 @@ private slots:
         QVERIFY(trailMissing.value(QStringLiteral("error")).toString().contains(
             QStringLiteral("images/settings.png ")));
 
+        // Local filenames containing colons (e.g. ISO timestamps) resolve as
+        // relative paths rather than being rejected as URI schemes.
+        const QVariantMap colonShot = at(QStringLiteral("![Colon]"));
+        QVERIFY(colonShot.value(QStringLiteral("found")).toBool());
+        QVERIFY(colonShot.value(QStringLiteral("ok")).toBool());
+        QCOMPARE(colonShot.value(QStringLiteral("url")).toUrl(),
+                 QUrl::fromLocalFile(colonShotPath));
+
+        const QVariantMap figColon = at(QStringLiteral("![Fig]"));
+        QVERIFY(figColon.value(QStringLiteral("found")).toBool());
+        QVERIFY(figColon.value(QStringLiteral("ok")).toBool());
+        QCOMPARE(figColon.value(QStringLiteral("url")).toUrl(),
+                 QUrl::fromLocalFile(figColonPath));
+
+        const QVariantMap missingColon = at(QStringLiteral("![MissingColon]"));
+        QVERIFY(missingColon.value(QStringLiteral("found")).toBool());
+        QVERIFY(!missingColon.value(QStringLiteral("ok")).toBool());
+        QVERIFY(missingColon.value(QStringLiteral("error")).toString().contains(
+            QStringLiteral("missing:2.png")));
+
+        const QVariantMap dataUri = at(QStringLiteral("![DataUri]"));
+        QVERIFY(dataUri.value(QStringLiteral("found")).toBool());
+        QVERIFY(!dataUri.value(QStringLiteral("ok")).toBool());
+        QVERIFY(dataUri.value(QStringLiteral("url")).toUrl().isEmpty());
+        QCOMPARE(dataUri.value(QStringLiteral("error")).toString(),
+                 QStringLiteral("Only local images can be previewed."));
+
         const QVariantMap missing = at(QStringLiteral("![Missing]"));
         QVERIFY(missing.value(QStringLiteral("found")).toBool());
         QVERIFY(!missing.value(QStringLiteral("ok")).toBool());
@@ -4765,31 +4804,82 @@ private slots:
         QScopedPointer<QObject> unsavedEditor(makeEditor(unsaved));
         QVERIFY(unsavedEditor);
         const QString fileUrlStr = QUrl::fromLocalFile(spacedPath).toString(QUrl::FullyEncoded);
+        const QString encodedHashFileUrl =
+            QUrl::fromLocalFile(hashImagePath).toString(QUrl::FullyEncoded);
+        const QString unescapedHashFileUrl =
+            QUrl::fromLocalFile(hashSiblingPath).toString(QUrl::FullyEncoded)
+            + QStringLiteral("#1.png");
+        const QString queryFragFileUrl =
+            QUrl::fromLocalFile(settingsPath).toString(QUrl::FullyEncoded)
+            + QStringLiteral("?v=1#frag");
+        const QString encodedSettingsPath =
+            QUrl::fromLocalFile(settingsPath).path(QUrl::FullyEncoded);
+        const QString userInfoFileUrl =
+            QStringLiteral("file://user@localhost") + encodedSettingsPath;
+        const QString portFileUrl =
+            QStringLiteral("file://localhost:8080") + encodedSettingsPath;
         const QString unsavedText = QStringLiteral("![Rel](images/settings.png)\n"
                                                    "![Abs](<%1>)\n"
-                                                   "![File](%2)\n")
-                                        .arg(settingsPath, fileUrlStr);
+                                                   "![File](%2)\n"
+                                                   "![AbsHash](<%3>)\n"
+                                                   "![FileHash](%4)\n"
+                                                   "![FragFile](%5)\n"
+                                                   "![QueryFile](%6)\n"
+                                                   "![UserFile](%7)\n"
+                                                   "![PortFile](%8)\n")
+                                        .arg(settingsPath, fileUrlStr, hashImagePath,
+                                             encodedHashFileUrl, unescapedHashFileUrl,
+                                             queryFragFileUrl, userInfoFileUrl, portFileUrl);
         unsavedEditor->setProperty("text", unsavedText);
 
-        const QVariantMap unsavedRel = unsaved.localImageAt(
-            int(unsavedText.indexOf(QStringLiteral("![Rel]"))));
+        const auto unsavedAt = [&](const QString &needle) {
+            return unsaved.localImageAt(int(unsavedText.indexOf(needle)));
+        };
+
+        const QVariantMap unsavedRel = unsavedAt(QStringLiteral("![Rel]"));
         QVERIFY(unsavedRel.value(QStringLiteral("found")).toBool());
         QVERIFY(!unsavedRel.value(QStringLiteral("ok")).toBool());
         QVERIFY(!unsavedRel.value(QStringLiteral("error")).toString().isEmpty());
 
-        const QVariantMap unsavedAbs = unsaved.localImageAt(
-            int(unsavedText.indexOf(QStringLiteral("![Abs]"))));
+        const QVariantMap unsavedAbs = unsavedAt(QStringLiteral("![Abs]"));
         QVERIFY(unsavedAbs.value(QStringLiteral("found")).toBool());
         QVERIFY(unsavedAbs.value(QStringLiteral("ok")).toBool());
         QCOMPARE(unsavedAbs.value(QStringLiteral("url")).toUrl(),
                  QUrl::fromLocalFile(settingsPath));
 
-        const QVariantMap unsavedFile = unsaved.localImageAt(
-            int(unsavedText.indexOf(QStringLiteral("![File]"))));
+        const QVariantMap unsavedFile = unsavedAt(QStringLiteral("![File]"));
         QVERIFY(unsavedFile.value(QStringLiteral("found")).toBool());
         QVERIFY(unsavedFile.value(QStringLiteral("ok")).toBool());
         QCOMPARE(unsavedFile.value(QStringLiteral("url")).toUrl(),
                  QUrl::fromLocalFile(spacedPath));
+
+        const QVariantMap absHash = unsavedAt(QStringLiteral("![AbsHash]"));
+        QVERIFY(absHash.value(QStringLiteral("found")).toBool());
+        QVERIFY(absHash.value(QStringLiteral("ok")).toBool());
+        QCOMPARE(absHash.value(QStringLiteral("resolvedPath")).toString(), hashImagePath);
+        QCOMPARE(absHash.value(QStringLiteral("url")).toUrl(),
+                 QUrl::fromLocalFile(hashImagePath));
+
+        const QVariantMap fileHash = unsavedAt(QStringLiteral("![FileHash]"));
+        QVERIFY(fileHash.value(QStringLiteral("found")).toBool());
+        QVERIFY(fileHash.value(QStringLiteral("ok")).toBool());
+        QCOMPARE(fileHash.value(QStringLiteral("resolvedPath")).toString(), hashImagePath);
+        QCOMPARE(fileHash.value(QStringLiteral("url")).toUrl(),
+                 QUrl::fromLocalFile(hashImagePath));
+
+        // file:// URLs with fragments, queries, userinfo, or ports are rejected
+        // rather than silently truncating to a sibling file.
+        for (const QString &needle : {QStringLiteral("![FragFile]"),
+                                      QStringLiteral("![QueryFile]"),
+                                      QStringLiteral("![UserFile]"),
+                                      QStringLiteral("![PortFile]")}) {
+            const QVariantMap invalid = unsavedAt(needle);
+            QVERIFY2(invalid.value(QStringLiteral("found")).toBool(), qPrintable(needle));
+            QVERIFY2(!invalid.value(QStringLiteral("ok")).toBool(), qPrintable(needle));
+            QVERIFY2(invalid.value(QStringLiteral("url")).toUrl().isEmpty(), qPrintable(needle));
+            QVERIFY2(!invalid.value(QStringLiteral("error")).toString().isEmpty(),
+                     qPrintable(needle));
+        }
     }
 
     void previewsLocalImageOnDemandAndRestoresFocus() {

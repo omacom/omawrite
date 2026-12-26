@@ -749,10 +749,14 @@ QVariantMap Backend::localImageAt(int position) const {
     };
 
     QString localPath;
-    static const QRegularExpression schemeRe(QStringLiteral("^([A-Za-z][A-Za-z0-9+.-]*):"));
-    const QRegularExpressionMatch schemeMatch = schemeRe.match(target);
-    if (schemeMatch.hasMatch()) {
-        const QString scheme = schemeMatch.captured(1).toLower();
+    static const QRegularExpression authoritySchemeRe(
+        QStringLiteral("^([A-Za-z][A-Za-z0-9+.-]*):\\/\\/"));
+    static const QRegularExpression nonAuthoritySchemeRe(
+        QStringLiteral("^(?:data|mailto|javascript|blob|about):"),
+        QRegularExpression::CaseInsensitiveOption);
+    const QRegularExpressionMatch authorityMatch = authoritySchemeRe.match(target);
+    if (authorityMatch.hasMatch()) {
+        const QString scheme = authorityMatch.captured(1).toLower();
         if (scheme != QStringLiteral("file")) {
             result[QStringLiteral("error")] = tr("Only local images can be previewed.");
             return result;
@@ -762,7 +766,15 @@ QVariantMap Backend::localImageAt(int position) const {
             result[QStringLiteral("error")] = tr("Only local images can be previewed.");
             return result;
         }
+        if (fileUrl.hasFragment() || fileUrl.hasQuery()
+                || !fileUrl.userInfo().isEmpty() || fileUrl.port() != -1) {
+            result[QStringLiteral("error")] = tr("Could not read image: %1").arg(target);
+            return result;
+        }
         localPath = QDir::cleanPath(fileUrl.toLocalFile());
+    } else if (nonAuthoritySchemeRe.match(target).hasMatch()) {
+        result[QStringLiteral("error")] = tr("Only local images can be previewed.");
+        return result;
     } else if (QDir::isAbsolutePath(target)) {
         localPath = QDir::cleanPath(target);
         if (!QFileInfo::exists(localPath)) {
