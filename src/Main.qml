@@ -47,6 +47,8 @@ ApplicationWindow {
     property bool replaceOpen: false
     property bool awaitingPendingSave: false
     property int lastWindowVisibility: Window.Windowed
+    property int imagePreviewSavedAnchor: 0
+    property int imagePreviewSavedCursor: 0
 
     onVisibilityChanged: {
         if (visibility !== Window.Hidden && visibility !== Window.Minimized)
@@ -103,6 +105,33 @@ ApplicationWindow {
         win.visibility = win.visibility === Window.FullScreen
             ? Window.Windowed
             : Window.FullScreen;
+    }
+
+    function previewLocalImageAtCaret() {
+        if (imagePreviewDialog.opened) {
+            imagePreviewDialog.close();
+            return;
+        }
+        if (unsavedChangesDialog.opened || externalChangeDialog.opened || shortcutsDialog.opened)
+            return;
+        var info = backend.localImageAt(editor.cursorPosition);
+        if (!info.found) {
+            backend.setStatus(qsTr("No image link at cursor"));
+            return;
+        }
+        if (!info.ok) {
+            backend.setStatus(info.error);
+            return;
+        }
+        var cursor = editor.cursorPosition;
+        win.imagePreviewSavedAnchor = cursor === editor.selectionEnd
+            ? editor.selectionStart : editor.selectionEnd;
+        win.imagePreviewSavedCursor = cursor;
+        imagePreviewDialog.imageUrl = "";
+        imagePreviewDialog.altText = info.alt;
+        imagePreviewDialog.displayPath = info.displayPath;
+        imagePreviewDialog.imageUrl = info.url;
+        imagePreviewDialog.open();
     }
 
     // Only the search field and the next and previous controls select a
@@ -225,6 +254,13 @@ ApplicationWindow {
         sequence: "Ctrl+K"
         context: Qt.WindowShortcut
         onActivated: editor.insertLink()
+    }
+
+    Shortcut {
+        sequence: "Ctrl+Shift+I"
+        context: Qt.WindowShortcut
+        enabled: !imagePreviewDialog.opened
+        onActivated: win.previewLocalImageAtCaret()
     }
 
     Shortcut {
@@ -432,6 +468,30 @@ ApplicationWindow {
         activeButtonLabelColor: backend.themeAccentForeground
         containerWidth: win.width
         containerHeight: win.height
+    }
+
+    ImagePreviewDialog {
+        id: imagePreviewDialog
+        darkMode: win.darkMode
+        pageColor: win.pageColor
+        textScale: win.textScale
+        textColor: win.textColor
+        strongTextColor: win.textColor
+        activeButtonColor: backend.themeAccent
+        activeButtonLabelColor: backend.themeAccentForeground
+        containerWidth: win.width
+        containerHeight: win.height
+        onClosed: {
+            imagePreviewDialog.imageUrl = "";
+            editor.forceActiveFocus();
+            var maxPos = editor.length;
+            var savedAnchor = Math.max(0, Math.min(maxPos, win.imagePreviewSavedAnchor));
+            var savedCursor = Math.max(0, Math.min(maxPos, win.imagePreviewSavedCursor));
+            if (savedAnchor !== savedCursor)
+                editor.select(savedAnchor, savedCursor);
+            else
+                editor.cursorPosition = savedCursor;
+        }
     }
 
     // Right-to-left languages mirror the window; the Translator sets the

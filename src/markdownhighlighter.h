@@ -5,6 +5,8 @@
 #include <QTextCharFormat>
 #include <QTextCursor>
 
+#include <optional>
+
 class MarkdownHighlighter : public QSyntaxHighlighter {
     Q_OBJECT
 
@@ -39,11 +41,17 @@ public:
         Span destination{};
     };
 
+    struct ImageReference {
+        QString alt;
+        QString target;
+    };
+
     // Single source of truth for inline markdown spans: the highlighter uses it
     // to style content and hide markers, and Backend to find what the caret
     // sits in.
     static QList<InlineMarkup> inlineMarkup(const QString &text);
     static QString linkUrlAt(const QString &text, int position);
+    static std::optional<ImageReference> imageAt(const QString &text, int position);
 
     // Inline code spans, backticks included.
     static QList<Span> codeSpans(const QString &text);
