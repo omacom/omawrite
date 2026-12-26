@@ -755,9 +755,9 @@ QVariantMap Backend::localImageAt(int position) const {
         QStringLiteral("^(?:data|mailto|javascript|blob|about):"),
         QRegularExpression::CaseInsensitiveOption);
     const QRegularExpressionMatch authorityMatch = authoritySchemeRe.match(target);
-    if (authorityMatch.hasMatch()) {
-        const QString scheme = authorityMatch.captured(1).toLower();
-        if (scheme != QStringLiteral("file")) {
+    const bool isFileUrl = target.startsWith(QLatin1String("file:/"), Qt::CaseInsensitive);
+    if (isFileUrl || authorityMatch.hasMatch()) {
+        if (!isFileUrl) {
             result[QStringLiteral("error")] = tr("Only local images can be previewed.");
             return result;
         }

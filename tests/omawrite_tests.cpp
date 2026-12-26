@@ -4666,6 +4666,7 @@ private slots:
         const QString trailingSpacePath = dir.filePath(QStringLiteral("images/trail.png "));
         const QString colonShotPath = dir.filePath(QStringLiteral("shot-2026-12-25T10:30:00.png"));
         const QString figColonPath = dir.filePath(QStringLiteral("fig:1.png"));
+        const QString fileColonPath = dir.filePath(QStringLiteral("file:1.png"));
         const QString hashSiblingPath = dir.filePath(QStringLiteral("images/photo"));
         const QString hashImagePath = dir.filePath(QStringLiteral("images/photo#1.png"));
         const QString corruptPath = dir.filePath(QStringLiteral("corrupt.png"));
@@ -4682,10 +4683,19 @@ private slots:
         QVERIFY(spacedImage.save(trailingSpacePath, "PNG"));
         QVERIFY(settingsImage.save(colonShotPath, "PNG"));
         QVERIFY(spacedImage.save(figColonPath, "PNG"));
+        QVERIFY(spacedImage.save(fileColonPath, "PNG"));
         QVERIFY(settingsImage.save(hashSiblingPath, "PNG"));
         QVERIFY(spacedImage.save(hashImagePath, "PNG"));
 
         writeFile(corruptPath, "not a valid png");
+
+        const QString encodedSettingsPath =
+            QUrl::fromLocalFile(settingsPath).path(QUrl::FullyEncoded);
+        const QString singleSlashFileUrl = QStringLiteral("file:") + encodedSettingsPath;
+        const QString singleSlashFragUrl =
+            QStringLiteral("file:")
+            + QUrl::fromLocalFile(hashSiblingPath).path(QUrl::FullyEncoded)
+            + QStringLiteral("#1.png");
 
         const QString docPath = dir.filePath(QStringLiteral("doc.md"));
         const QString content = QStringLiteral(
@@ -4695,14 +4705,17 @@ private slots:
             "![TrailMissing](<images/settings.png >)\n"
             "![Colon](shot-2026-12-25T10:30:00.png)\n"
             "![Fig](fig:1.png)\n"
+            "![FileColon](file:1.png)\n"
             "![MissingColon](missing:2.png)\n"
+            "![SingleSlash](%1)\n"
+            "![SingleSlashFrag](%2)\n"
             "![DataUri](data:image/png;base64,iVBORw0KGgo=)\n"
             "![Missing](images/missing.png)\n"
             "![Corrupt](corrupt.png)\n"
             "![Remote](https://example.com/a.png)\n"
             "```\n"
             "![Fenced](images/settings.png)\n"
-            "```\n");
+            "```\n").arg(singleSlashFileUrl, singleSlashFragUrl);
         writeFile(docPath, content.toUtf8());
 
         Backend backend;
@@ -4763,11 +4776,31 @@ private slots:
         QCOMPARE(figColon.value(QStringLiteral("url")).toUrl(),
                  QUrl::fromLocalFile(figColonPath));
 
+        const QVariantMap fileColon = at(QStringLiteral("![FileColon]"));
+        QVERIFY(fileColon.value(QStringLiteral("found")).toBool());
+        QVERIFY(fileColon.value(QStringLiteral("ok")).toBool());
+        QCOMPARE(fileColon.value(QStringLiteral("url")).toUrl(),
+                 QUrl::fromLocalFile(fileColonPath));
+
         const QVariantMap missingColon = at(QStringLiteral("![MissingColon]"));
         QVERIFY(missingColon.value(QStringLiteral("found")).toBool());
         QVERIFY(!missingColon.value(QStringLiteral("ok")).toBool());
         QVERIFY(missingColon.value(QStringLiteral("error")).toString().contains(
             QStringLiteral("missing:2.png")));
+
+        // Single-slash RFC 8089 file:/ URLs resolve in saved documents, while
+        // malformed fragments are still rejected.
+        const QVariantMap savedSingleSlash = at(QStringLiteral("![SingleSlash]"));
+        QVERIFY(savedSingleSlash.value(QStringLiteral("found")).toBool());
+        QVERIFY(savedSingleSlash.value(QStringLiteral("ok")).toBool());
+        QCOMPARE(savedSingleSlash.value(QStringLiteral("url")).toUrl(),
+                 QUrl::fromLocalFile(settingsPath));
+
+        const QVariantMap savedSingleSlashFrag = at(QStringLiteral("![SingleSlashFrag]"));
+        QVERIFY(savedSingleSlashFrag.value(QStringLiteral("found")).toBool());
+        QVERIFY(!savedSingleSlashFrag.value(QStringLiteral("ok")).toBool());
+        QVERIFY(savedSingleSlashFrag.value(QStringLiteral("url")).toUrl().isEmpty());
+        QVERIFY(!savedSingleSlashFrag.value(QStringLiteral("error")).toString().isEmpty());
 
         const QVariantMap dataUri = at(QStringLiteral("![DataUri]"));
         QVERIFY(dataUri.value(QStringLiteral("found")).toBool());
@@ -4812,24 +4845,23 @@ private slots:
         const QString queryFragFileUrl =
             QUrl::fromLocalFile(settingsPath).toString(QUrl::FullyEncoded)
             + QStringLiteral("?v=1#frag");
-        const QString encodedSettingsPath =
-            QUrl::fromLocalFile(settingsPath).path(QUrl::FullyEncoded);
         const QString userInfoFileUrl =
             QStringLiteral("file://user@localhost") + encodedSettingsPath;
         const QString portFileUrl =
             QStringLiteral("file://localhost:8080") + encodedSettingsPath;
-        const QString unsavedText = QStringLiteral("![Rel](images/settings.png)\n"
-                                                   "![Abs](<%1>)\n"
-                                                   "![File](%2)\n"
-                                                   "![AbsHash](<%3>)\n"
-                                                   "![FileHash](%4)\n"
-                                                   "![FragFile](%5)\n"
-                                                   "![QueryFile](%6)\n"
-                                                   "![UserFile](%7)\n"
-                                                   "![PortFile](%8)\n")
-                                        .arg(settingsPath, fileUrlStr, hashImagePath,
-                                             encodedHashFileUrl, unescapedHashFileUrl,
-                                             queryFragFileUrl, userInfoFileUrl, portFileUrl);
+        const QString unsavedText = QStringList{
+            QStringLiteral("![Rel](images/settings.png)"),
+            QStringLiteral("![Abs](<%1>)").arg(settingsPath),
+            QStringLiteral("![File](%1)").arg(fileUrlStr),
+            QStringLiteral("![SingleSlash](%1)").arg(singleSlashFileUrl),
+            QStringLiteral("![AbsHash](<%1>)").arg(hashImagePath),
+            QStringLiteral("![FileHash](%1)").arg(encodedHashFileUrl),
+            QStringLiteral("![FragFile](%1)").arg(unescapedHashFileUrl),
+            QStringLiteral("![SingleSlashFrag](%1)").arg(singleSlashFragUrl),
+            QStringLiteral("![QueryFile](%1)").arg(queryFragFileUrl),
+            QStringLiteral("![UserFile](%1)").arg(userInfoFileUrl),
+            QStringLiteral("![PortFile](%1)").arg(portFileUrl),
+        }.join(QLatin1Char('\n')) + QLatin1Char('\n');
         unsavedEditor->setProperty("text", unsavedText);
 
         const auto unsavedAt = [&](const QString &needle) {
@@ -4853,6 +4885,12 @@ private slots:
         QCOMPARE(unsavedFile.value(QStringLiteral("url")).toUrl(),
                  QUrl::fromLocalFile(spacedPath));
 
+        const QVariantMap unsavedSingleSlash = unsavedAt(QStringLiteral("![SingleSlash]"));
+        QVERIFY(unsavedSingleSlash.value(QStringLiteral("found")).toBool());
+        QVERIFY(unsavedSingleSlash.value(QStringLiteral("ok")).toBool());
+        QCOMPARE(unsavedSingleSlash.value(QStringLiteral("url")).toUrl(),
+                 QUrl::fromLocalFile(settingsPath));
+
         const QVariantMap absHash = unsavedAt(QStringLiteral("![AbsHash]"));
         QVERIFY(absHash.value(QStringLiteral("found")).toBool());
         QVERIFY(absHash.value(QStringLiteral("ok")).toBool());
@@ -4867,9 +4905,10 @@ private slots:
         QCOMPARE(fileHash.value(QStringLiteral("url")).toUrl(),
                  QUrl::fromLocalFile(hashImagePath));
 
-        // file:// URLs with fragments, queries, userinfo, or ports are rejected
+        // file: URLs with fragments, queries, userinfo, or ports are rejected
         // rather than silently truncating to a sibling file.
         for (const QString &needle : {QStringLiteral("![FragFile]"),
+                                      QStringLiteral("![SingleSlashFrag]"),
                                       QStringLiteral("![QueryFile]"),
                                       QStringLiteral("![UserFile]"),
                                       QStringLiteral("![PortFile]")}) {
