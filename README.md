@@ -30,6 +30,7 @@ Install via the Omarchy Package Repository via the `omawrite` package. It's inst
 - `Ctrl+=` and `Ctrl+-` change the text size, `Ctrl+0` returns to the default.
   `Ctrl+scroll` does the same.
 - `Ctrl+Shift+C` copies the rendered document as HTML, with plain text as a fallback.
+- `Ctrl+Alt+V` toggles optional Vim modal editing.
 - `Ctrl+?`, `Ctrl+/`, or `F1` shows the keyboard shortcut reference.
 - In the unsaved-changes dialog, `C`, `D`, and `S` choose Cancel, Discard, and Save, with or without `Alt`. `Escape` cancels.
 
@@ -42,7 +43,10 @@ auto-save pauses until you reload, keep your version, or save. A recovered draft
 is never auto-saved over its file — save it to keep it.
 
 The font button in the footer picks the writing font from any installed text font,
-and Omawrite remembers the choice. IBM Plex Mono is the default.
+and Omawrite remembers the choice. IBM Plex Mono is the default. The `Vim` toggle
+beside it (or `Ctrl+Alt+V`) turns on optional Vim modal editing (Normal, Insert,
+Visual, and Visual Line modes with a footer mode indicator and block cursor) and
+is remembered across windows.
 
 Text follows the desktop text size — `omarchy display text size`, or GNOME's
 `text-scaling-factor` — and re-flows without a restart. The default of 12px leaves

@@ -38,6 +38,7 @@ Dialog {
         { key: "Ctrl+-", desc: qsTr("Decrease Text Size") },
         { key: "Ctrl+0", desc: qsTr("Reset Text Size") },
         { key: "Ctrl+scroll", desc: qsTr("Change Text Size") },
+        { key: "Ctrl+Alt+V", desc: qsTr("Toggle Vim Mode") },
         { key: "Ctrl+? / Ctrl+/ / F1", desc: qsTr("Shortcuts") }
     ]
 

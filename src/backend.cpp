@@ -40,6 +40,7 @@
 #include <iterator>
 
 #include "markdownhighlighter.h"
+#include "vimmode.h"
 
 constexpr qreal typoraLineHeightPercent = 140;
 
@@ -57,6 +58,7 @@ constexpr qreal textZoomSteps[] = {0.5, 0.67, 0.75, 0.9, 1.0, 1.1, 1.25, 1.5, 1.
 constexpr int textZoomStepCount = int(std::size(textZoomSteps));
 
 const QString editorFontSetting = QStringLiteral("editor/font");
+const QString vimModeSetting = QStringLiteral("editor/vimMode");
 
 // Noto ships a separate family per script, which buries every other font in
 // the picker. Offer only the core Latin families; the rest still serve as
@@ -193,6 +195,10 @@ Backend::Backend(QObject *parent) : QObject(parent) {
     m_editorFont = !savedFont.isEmpty() && QFontDatabase::hasFamily(savedFont)
         ? savedFont
         : defaultEditorFont();
+
+    m_vim = new VimMode(this);
+    m_vimMode = QSettings().value(vimModeSetting, false).toBool();
+    m_vim->setEnabled(m_vimMode);
 
     const QString stateDirectory = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
     QDir().mkpath(stateDirectory);
@@ -349,6 +355,7 @@ void Backend::attachDocument(QObject *textDocument) {
         editor->setFlag(QQuickItem::ItemObservesViewport);
 
     m_document = quickDocument->textDocument();
+    m_vim->setDocument(m_document);
     m_lastDocumentText = currentDocumentText();
     m_highlighter = new MarkdownHighlighter(m_document);
     m_highlighter->setTheme(m_darkMode, m_themeBackground, m_themeForeground, m_themeAccent,
@@ -870,6 +877,24 @@ void Backend::setEditorFont(const QString &family) {
     emit editorFontChanged();
 }
 
+void Backend::setVimMode(bool enabled) {
+    if (m_vimMode == enabled)
+        return;
+
+    m_vimMode = enabled;
+    m_vim->setEnabled(enabled);
+    QSettings().setValue(vimModeSetting, enabled);
+    emit vimModeChanged();
+}
+
+void Backend::toggleVimMode() {
+    setVimMode(!m_vimMode);
+}
+
+QObject *Backend::vimObject() const {
+    return m_vim;
+}
+
 QStringList Backend::availableFonts() const {
     // Leave out icon, emoji, and other symbol fonts, along with anything that
     // cannot set the Latin text the editor is written in.
@@ -933,6 +958,7 @@ void Backend::loadDocumentText(const QString &text) {
     m_document->setUndoRedoEnabled(undoEnabled);
     m_lastDocumentText = text;
     m_loading = false;
+    m_vim->resetState();
 
     m_wordCountTimer.stop();
     m_wordCountStale = true;

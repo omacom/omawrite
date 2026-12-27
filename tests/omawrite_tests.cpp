@@ -27,6 +27,7 @@
 #include "markdownhighlighter.h"
 #include "portalfilepicker.h"
 #include "translator.h"
+#include "vimmode.h"
 
 #include <QDBusConnection>
 #include <QDBusMessage>
@@ -4584,6 +4585,860 @@ private slots:
         QObject *keep = dialog->findChild<QObject *>(QStringLiteral("keepButton"));
         QVERIFY(keep);
         QTRY_VERIFY(keep->property("activeFocus").toBool());
+    }
+
+    void remembersVimModePreference() {
+        const auto cleanup = qScopeGuard([] {
+            QSettings().remove(QStringLiteral("editor/vimMode"));
+        });
+        QSettings().remove(QStringLiteral("editor/vimMode"));
+
+        {
+            Backend backend;
+            QVERIFY(!backend.vimMode());
+            QVERIFY(!backend.vim()->enabled());
+            QVERIFY(backend.vim()->modeLabel().isEmpty());
+            QVERIFY(!backend.vim()->blockCursor());
+
+            QSignalSpy spy(&backend, &Backend::vimModeChanged);
+            backend.toggleVimMode();
+            QCOMPARE(spy.count(), 1);
+            QVERIFY(backend.vimMode());
+            QVERIFY(backend.vim()->enabled());
+            QCOMPARE(backend.vim()->mode(), VimMode::Mode::Normal);
+            QCOMPARE(backend.vim()->modeLabel(), QStringLiteral("-- NORMAL --"));
+            QVERIFY(backend.vim()->blockCursor());
+        }
+
+        // Persisted for the next window / restart.
+        {
+            Backend reopened;
+            QVERIFY(reopened.vimMode());
+            QVERIFY(reopened.vim()->enabled());
+            QCOMPARE(reopened.vim()->mode(), VimMode::Mode::Normal);
+            reopened.setVimMode(false);
+            QVERIFY(!reopened.vimMode());
+        }
+
+        QVERIFY(!Backend().vimMode());
+    }
+
+    void vimMotionsAndCounts() {
+        QTextDocument doc;
+        doc.setPlainText(QStringLiteral("  hello world\nfoo.bar baz\n\nlast line"));
+        VimMode vim;
+        vim.setDocument(&doc);
+        vim.setEnabled(true);
+
+        int pos = 0;
+        const auto press = [&](int key, const QString &text, Qt::KeyboardModifiers mods = Qt::NoModifier) -> QVariantMap {
+            const QVariantMap res = vim.handleKey(key, static_cast<int>(mods), text, pos, pos, pos);
+            if (!res.value(QStringLiteral("handled")).toBool())
+                qFatal("Expected VimMode::handleKey to handle key %d (%s)", key, qPrintable(text));
+            pos = res.value(QStringLiteral("cursorPosition")).toInt();
+            return res;
+        };
+
+        // ^, $, 0, l, h
+        press(Qt::Key_AsciiCircum, QStringLiteral("^"));
+        QCOMPARE(pos, 2); // 'h'
+        press(Qt::Key_Dollar, QStringLiteral("$"));
+        QCOMPARE(pos, 12); // 'd'
+        press(Qt::Key_0, QStringLiteral("0"));
+        QCOMPARE(pos, 0);
+        press(Qt::Key_5, QStringLiteral("5"));
+        press(Qt::Key_L, QStringLiteral("l"));
+        QCOMPARE(pos, 5); // 'l'
+        press(Qt::Key_2, QStringLiteral("2"));
+        press(Qt::Key_H, QStringLiteral("h"));
+        QCOMPARE(pos, 3); // 'e'
+
+        // w, b, e with counts and punctuation/blank lines
+        pos = 2; // 'h' in "hello"
+        press(Qt::Key_W, QStringLiteral("w"));
+        QCOMPARE(pos, 8); // 'w' in "world"
+        press(Qt::Key_W, QStringLiteral("w"));
+        QCOMPARE(pos, 14); // 'f' in "foo.bar"
+        press(Qt::Key_3, QStringLiteral("3"));
+        press(Qt::Key_W, QStringLiteral("w"));
+        QCOMPARE(pos, 22); // 'b' in "baz" (foo -> . -> bar -> baz)
+        press(Qt::Key_W, QStringLiteral("w"));
+        QCOMPARE(pos, 26); // blank line
+        press(Qt::Key_W, QStringLiteral("w"));
+        QCOMPARE(pos, 27); // 'l' in "last"
+        press(Qt::Key_2, QStringLiteral("2"));
+        press(Qt::Key_B, QStringLiteral("b"));
+        QCOMPARE(pos, 22); // 'b' in "baz"
+        press(Qt::Key_E, QStringLiteral("e"));
+        QCOMPARE(pos, 24); // 'z' in "baz"
+
+        // gg, G, line counts
+        press(Qt::Key_G, QStringLiteral("g"));
+        press(Qt::Key_G, QStringLiteral("g"));
+        QCOMPARE(pos, 2); // first non-blank of line 1
+        press(Qt::Key_G, QStringLiteral("G"), Qt::ShiftModifier);
+        QCOMPARE(pos, 27); // 'l' in "last"
+        press(Qt::Key_2, QStringLiteral("2"));
+        press(Qt::Key_G, QStringLiteral("G"), Qt::ShiftModifier);
+        QCOMPARE(pos, 14); // line 2 "foo.bar"
+        press(Qt::Key_4, QStringLiteral("4"));
+        press(Qt::Key_G, QStringLiteral("g"));
+        press(Qt::Key_G, QStringLiteral("g"));
+        QCOMPARE(pos, 27); // line 4 "last line"
+
+        // Visual-line j and k on wrapped prose (gj/gk semantics).
+        QTextDocument wrapped;
+        QFont mono(QStringLiteral("IBM Plex Mono"));
+        mono.setPixelSize(16);
+        wrapped.setDefaultFont(mono);
+        wrapped.setPlainText(
+            QStringLiteral("alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu\nsecond"));
+        wrapped.setTextWidth(160);
+        wrapped.documentLayout()->documentSize();
+
+        const QTextBlock firstBlock = wrapped.firstBlock();
+        QVERIFY2(firstBlock.layout()->lineCount() >= 3,
+                 "Expected long paragraph to wrap into at least 3 visual lines");
+        const int line1Start = firstBlock.layout()->lineAt(1).textStart();
+        const int line2Start = firstBlock.layout()->lineAt(2).textStart();
+
+        vim.setDocument(&wrapped);
+        pos = 0;
+        press(Qt::Key_J, QStringLiteral("j"));
+        QCOMPARE(pos, line1Start);
+        press(Qt::Key_J, QStringLiteral("j"));
+        QCOMPARE(pos, line2Start);
+        press(Qt::Key_2, QStringLiteral("2"));
+        press(Qt::Key_K, QStringLiteral("k"));
+        QCOMPARE(pos, 0);
+        // Counted 2j jumps directly to visual line 2 inside the same wrapped paragraph.
+        press(Qt::Key_2, QStringLiteral("2"));
+        press(Qt::Key_J, QStringLiteral("j"));
+        QCOMPARE(pos, line2Start);
+    }
+
+    void vimInsertModeAndEscape() {
+        QTextDocument doc;
+        doc.setPlainText(QStringLiteral("  hello\nworld"));
+        VimMode vim;
+        vim.setDocument(&doc);
+        vim.setEnabled(true);
+
+        int pos = 2; // 'h'
+        const auto press = [&](int key, const QString &text, Qt::KeyboardModifiers mods = Qt::NoModifier) {
+            const QVariantMap res = vim.handleKey(key, static_cast<int>(mods), text, pos, pos, pos);
+            if (res.value(QStringLiteral("handled")).toBool())
+                pos = res.value(QStringLiteral("cursorPosition")).toInt();
+            return res;
+        };
+
+        // i enters Insert mode at current position, non-Escape keys pass through.
+        press(Qt::Key_I, QStringLiteral("i"));
+        QCOMPARE(vim.mode(), VimMode::Mode::Insert);
+        QCOMPARE(vim.modeLabel(), QStringLiteral("-- INSERT --"));
+        QVERIFY(!vim.blockCursor());
+        QCOMPARE(pos, 2);
+        QVERIFY(!press(Qt::Key_A, QStringLiteral("a")).value(QStringLiteral("handled")).toBool());
+
+        // Escape returns to Normal mode.
+        press(Qt::Key_Escape, QString());
+        QCOMPARE(vim.mode(), VimMode::Mode::Normal);
+        QVERIFY(vim.blockCursor());
+        QCOMPARE(pos, 1);
+
+        // a enters Insert mode after cursor; Ctrl+[ returns to Normal.
+        pos = 2;
+        press(Qt::Key_A, QStringLiteral("a"));
+        QCOMPARE(vim.mode(), VimMode::Mode::Insert);
+        QCOMPARE(pos, 3);
+        press(Qt::Key_BracketLeft, QString(), Qt::ControlModifier);
+        QCOMPARE(vim.mode(), VimMode::Mode::Normal);
+        QCOMPARE(pos, 2);
+
+        // I and A jump to first non-blank / line end.
+        pos = 5;
+        press(Qt::Key_I, QStringLiteral("I"), Qt::ShiftModifier);
+        QCOMPARE(vim.mode(), VimMode::Mode::Insert);
+        QCOMPARE(pos, 2);
+        press(Qt::Key_Escape, QString());
+
+        press(Qt::Key_A, QStringLiteral("A"), Qt::ShiftModifier);
+        QCOMPARE(vim.mode(), VimMode::Mode::Insert);
+        QCOMPARE(pos, 7);
+        press(Qt::Key_Escape, QString());
+        QCOMPARE(pos, 6);
+
+        // o opens line below; O opens line above.
+        press(Qt::Key_O, QStringLiteral("o"));
+        QCOMPARE(vim.mode(), VimMode::Mode::Insert);
+        QCOMPARE(doc.toPlainText(), QStringLiteral("  hello\n\nworld"));
+        QCOMPARE(pos, 8);
+        press(Qt::Key_Escape, QString());
+
+        pos = 2;
+        press(Qt::Key_O, QStringLiteral("O"), Qt::ShiftModifier);
+        QCOMPARE(vim.mode(), VimMode::Mode::Insert);
+        QCOMPARE(doc.toPlainText(), QStringLiteral("\n  hello\n\nworld"));
+        QCOMPARE(pos, 0);
+    }
+
+    void vimOperatorsEditsAndClipboard() {
+        QTextDocument doc;
+        doc.setPlainText(QStringLiteral("one two three\nfour five\nsix"));
+        VimMode vim;
+        vim.setDocument(&doc);
+        vim.setEnabled(true);
+
+        int pos = 0;
+        const auto press = [&](int key, const QString &text, Qt::KeyboardModifiers mods = Qt::NoModifier) -> QVariantMap {
+            const QVariantMap res = vim.handleKey(key, static_cast<int>(mods), text, pos, pos, pos);
+            if (!res.value(QStringLiteral("handled")).toBool())
+                qFatal("Expected VimMode::handleKey to handle key %d (%s)", key, qPrintable(text));
+            pos = res.value(QStringLiteral("cursorPosition")).toInt();
+            return res;
+        };
+
+        // x and counted 3x yank to clipboard and delete characters.
+        press(Qt::Key_3, QStringLiteral("3"));
+        press(Qt::Key_X, QStringLiteral("x"));
+        QCOMPARE(doc.toPlainText(), QStringLiteral(" two three\nfour five\nsix"));
+        QCOMPARE(QGuiApplication::clipboard()->text(), QStringLiteral("one"));
+
+        // u undoes, Ctrl+r redoes.
+        press(Qt::Key_U, QStringLiteral("u"));
+        QCOMPARE(doc.toPlainText(), QStringLiteral("one two three\nfour five\nsix"));
+        press(Qt::Key_R, QString(), Qt::ControlModifier);
+        QCOMPARE(doc.toPlainText(), QStringLiteral(" two three\nfour five\nsix"));
+        press(Qt::Key_U, QStringLiteral("u"));
+        QCOMPARE(doc.toPlainText(), QStringLiteral("one two three\nfour five\nsix"));
+
+        // dw, d$, and cw (preserving trailing space).
+        pos = 0;
+        press(Qt::Key_D, QStringLiteral("d"));
+        press(Qt::Key_W, QStringLiteral("w"));
+        QCOMPARE(doc.toPlainText(), QStringLiteral("two three\nfour five\nsix"));
+        QCOMPARE(QGuiApplication::clipboard()->text(), QStringLiteral("one "));
+
+        press(Qt::Key_C, QStringLiteral("c"));
+        press(Qt::Key_W, QStringLiteral("w"));
+        QCOMPARE(vim.mode(), VimMode::Mode::Insert);
+        QCOMPARE(doc.toPlainText(), QStringLiteral(" three\nfour five\nsix"));
+        QCOMPARE(QGuiApplication::clipboard()->text(), QStringLiteral("two"));
+        press(Qt::Key_Escape, QString());
+
+        pos = 1; // 't' in " three"
+        press(Qt::Key_D, QStringLiteral("d"));
+        press(Qt::Key_Dollar, QStringLiteral("$"), Qt::ShiftModifier);
+        QCOMPARE(doc.toPlainText(), QStringLiteral(" \nfour five\nsix"));
+        QCOMPARE(QGuiApplication::clipboard()->text(), QStringLiteral("three"));
+
+        // dd, 2dd, yy, p, P (linewise clipboard).
+        doc.setPlainText(QStringLiteral("alpha\nbeta\ngamma\ndelta"));
+        pos = 0;
+        press(Qt::Key_Y, QStringLiteral("y"));
+        press(Qt::Key_Y, QStringLiteral("y"));
+        QCOMPARE(QGuiApplication::clipboard()->text(), QStringLiteral("alpha\n"));
+        press(Qt::Key_P, QStringLiteral("p"));
+        QCOMPARE(doc.toPlainText(), QStringLiteral("alpha\nalpha\nbeta\ngamma\ndelta"));
+
+        pos = 0;
+        press(Qt::Key_2, QStringLiteral("2"));
+        press(Qt::Key_D, QStringLiteral("d"));
+        press(Qt::Key_D, QStringLiteral("d"));
+        QCOMPARE(doc.toPlainText(), QStringLiteral("beta\ngamma\ndelta"));
+        QCOMPARE(QGuiApplication::clipboard()->text(), QStringLiteral("alpha\nalpha\n"));
+
+        // P pastes linewise above current line.
+        press(Qt::Key_P, QStringLiteral("P"), Qt::ShiftModifier);
+        QCOMPARE(doc.toPlainText(), QStringLiteral("alpha\nalpha\nbeta\ngamma\ndelta"));
+
+        // dd on last line removes preceding newline.
+        press(Qt::Key_G, QStringLiteral("G"), Qt::ShiftModifier);
+        press(Qt::Key_D, QStringLiteral("d"));
+        press(Qt::Key_D, QStringLiteral("d"));
+        QCOMPARE(doc.toPlainText(), QStringLiteral("alpha\nalpha\nbeta\ngamma"));
+
+        // cc clears line and enters Insert mode.
+        press(Qt::Key_C, QStringLiteral("c"));
+        press(Qt::Key_C, QStringLiteral("c"));
+        QCOMPARE(vim.mode(), VimMode::Mode::Insert);
+        QCOMPARE(doc.toPlainText(), QStringLiteral("alpha\nalpha\nbeta\n"));
+        press(Qt::Key_Escape, QString());
+
+        // External system clipboard text pastes characterwise with p / P.
+        doc.setPlainText(QStringLiteral("ac"));
+        pos = 0;
+        QGuiApplication::clipboard()->setText(QStringLiteral("b"));
+        press(Qt::Key_P, QStringLiteral("p"));
+        QCOMPARE(doc.toPlainText(), QStringLiteral("abc"));
+        pos = 0;
+        QGuiApplication::clipboard()->setText(QStringLiteral("Z"));
+        press(Qt::Key_P, QStringLiteral("P"), Qt::ShiftModifier);
+        QCOMPARE(doc.toPlainText(), QStringLiteral("Zabc"));
+    }
+
+    void vimVisualAndVisualLineModes() {
+        QTextDocument doc;
+        doc.setPlainText(QStringLiteral("hello world\nsecond line\nthird line"));
+        VimMode vim;
+        vim.setDocument(&doc);
+        vim.setEnabled(true);
+
+        int pos = 0;
+        int selStart = 0;
+        int selEnd = 0;
+        const auto press = [&](int key, const QString &text, Qt::KeyboardModifiers mods = Qt::NoModifier) -> QVariantMap {
+            const QVariantMap res = vim.handleKey(key, static_cast<int>(mods), text, pos, selStart, selEnd);
+            if (!res.value(QStringLiteral("handled")).toBool())
+                qFatal("Expected VimMode::handleKey to handle key %d (%s)", key, qPrintable(text));
+            pos = res.value(QStringLiteral("cursorPosition")).toInt();
+            if (res.value(QStringLiteral("hasSelection")).toBool()) {
+                const int anchor = res.value(QStringLiteral("selectionAnchor")).toInt();
+                selStart = qMin(anchor, pos);
+                selEnd = qMax(anchor, pos);
+            } else {
+                selStart = pos;
+                selEnd = pos;
+            }
+            return res;
+        };
+
+        // Visual mode: v, motions extend selection, y yanks and exits.
+        QVariantMap res = press(Qt::Key_V, QStringLiteral("v"));
+        QCOMPARE(vim.mode(), VimMode::Mode::Visual);
+        QCOMPARE(vim.modeLabel(), QStringLiteral("-- VISUAL --"));
+        QVERIFY(res.value(QStringLiteral("hasSelection")).toBool());
+        QCOMPARE(res.value(QStringLiteral("selectionAnchor")).toInt(), 0);
+        QCOMPARE(res.value(QStringLiteral("cursorPosition")).toInt(), 1);
+
+        res = press(Qt::Key_E, QStringLiteral("e"));
+        QCOMPARE(res.value(QStringLiteral("selectionAnchor")).toInt(), 0);
+        QCOMPARE(res.value(QStringLiteral("cursorPosition")).toInt(), 5);
+
+        press(Qt::Key_Y, QStringLiteral("y"));
+        QCOMPARE(vim.mode(), VimMode::Mode::Normal);
+        QCOMPARE(QGuiApplication::clipboard()->text(), QStringLiteral("hello"));
+
+        // Visual mode backward selection + d.
+        pos = 10; // 'd' in "world"
+        press(Qt::Key_V, QStringLiteral("v"));
+        press(Qt::Key_B, QStringLiteral("b"));
+        press(Qt::Key_D, QStringLiteral("d"));
+        QCOMPARE(vim.mode(), VimMode::Mode::Normal);
+        QCOMPARE(doc.toPlainText(), QStringLiteral("hello \nsecond line\nthird line"));
+        QCOMPARE(QGuiApplication::clipboard()->text(), QStringLiteral("world"));
+
+        // Visual Line mode: V, j extends to second line, d deletes both lines.
+        pos = 0;
+        res = press(Qt::Key_V, QStringLiteral("V"), Qt::ShiftModifier);
+        QCOMPARE(vim.mode(), VimMode::Mode::VisualLine);
+        QCOMPARE(vim.modeLabel(), QStringLiteral("-- VISUAL LINE --"));
+        QVERIFY(res.value(QStringLiteral("hasSelection")).toBool());
+
+        press(Qt::Key_J, QStringLiteral("j"));
+        press(Qt::Key_D, QStringLiteral("d"));
+        QCOMPARE(vim.mode(), VimMode::Mode::Normal);
+        QCOMPARE(doc.toPlainText(), QStringLiteral("third line"));
+        QCOMPARE(QGuiApplication::clipboard()->text(), QStringLiteral("hello \nsecond line\n"));
+
+        // Visual Line mode + c clears selected lines and enters Insert mode.
+        press(Qt::Key_V, QStringLiteral("V"), Qt::ShiftModifier);
+        press(Qt::Key_C, QStringLiteral("c"));
+        QCOMPARE(vim.mode(), VimMode::Mode::Insert);
+        QCOMPARE(doc.toPlainText(), QString());
+        press(Qt::Key_Escape, QString());
+
+        // Escape exits Visual mode without mutating text.
+        doc.setPlainText(QStringLiteral("keep me"));
+        pos = 0;
+        press(Qt::Key_V, QStringLiteral("v"));
+        press(Qt::Key_E, QStringLiteral("e"));
+        press(Qt::Key_Escape, QString());
+        QCOMPARE(vim.mode(), VimMode::Mode::Normal);
+        QCOMPARE(doc.toPlainText(), QStringLiteral("keep me"));
+    }
+
+    void vimModeIntegratesWithEditorUi() {
+        const auto cleanup = qScopeGuard([] {
+            QSettings().remove(QStringLiteral("editor/vimMode"));
+        });
+        QSettings().remove(QStringLiteral("editor/vimMode"));
+
+        const QString mainQmlPath = QFINDTESTDATA("../src/Main.qml");
+        QVERIFY(!mainQmlPath.isEmpty());
+
+        BindingLoopCounter bindingLoops;
+        Backend backend;
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty(QStringLiteral("backend"), &backend);
+        QQmlComponent component(&engine, QUrl::fromLocalFile(mainQmlPath));
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        QScopedPointer<QObject> object(component.create());
+        auto *window = qobject_cast<QQuickWindow *>(object.data());
+        QVERIFY(window);
+        window->show();
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QTRY_VERIFY(window->isActive());
+
+        auto *editor = window->findChild<QQuickItem *>(QStringLiteral("sourceEditor"));
+        auto *vimButton = window->findChild<QQuickItem *>(QStringLiteral("vimButton"));
+        auto *modeIndicator = window->findChild<QQuickItem *>(QStringLiteral("vimModeIndicator"));
+        auto *searchField = window->findChild<QQuickItem *>(QStringLiteral("searchField"));
+        QVERIFY(editor && vimButton && modeIndicator && searchField);
+
+        const auto typeText = [window](const QString &text) {
+            for (const QChar ch : text) {
+                QKeyEvent pressEv(QEvent::KeyPress, ch == QLatin1Char(' ') ? Qt::Key_Space : Qt::Key_unknown,
+                                  Qt::NoModifier, QString(ch));
+                QCoreApplication::sendEvent(window, &pressEv);
+                QKeyEvent releaseEv(QEvent::KeyRelease, ch == QLatin1Char(' ') ? Qt::Key_Space : Qt::Key_unknown,
+                                    Qt::NoModifier, QString(ch));
+                QCoreApplication::sendEvent(window, &releaseEv);
+            }
+        };
+
+        // Off by default: mode indicator hidden, typing works normally.
+        QVERIFY(!backend.vimMode());
+        QVERIFY(!modeIndicator->isVisible());
+        QMetaObject::invokeMethod(editor, "forceActiveFocus");
+        typeText(QStringLiteral("hello world"));
+        QCOMPARE(editor->property("text").toString(), QStringLiteral("hello world"));
+
+        // Footer button accessibility & toggling on.
+        QAccessibleInterface *vimIface = QAccessible::queryAccessibleInterface(vimButton);
+        QVERIFY(vimIface);
+        QCOMPARE(vimIface->role(), QAccessible::Button);
+        QCOMPARE(vimIface->text(QAccessible::Name), QStringLiteral("Vim Mode"));
+        QVERIFY(vimIface->actionInterface());
+        vimIface->actionInterface()->doAction(QAccessibleActionInterface::pressAction());
+        QVERIFY(backend.vimMode());
+        QVERIFY(modeIndicator->isVisible());
+        QCOMPARE(modeIndicator->property("text").toString(), QStringLiteral("-- NORMAL --"));
+
+        // Block cursor is active in Normal mode.
+        const auto findCursorItem = [editor]() -> QQuickItem * {
+            for (QQuickItem *child : editor->childItems()) {
+                if (child->objectName() == QLatin1String("editorCursor"))
+                    return child;
+            }
+            return editor->findChild<QQuickItem *>(QStringLiteral("editorCursor"));
+        };
+        QQuickItem *cursorItem = findCursorItem();
+        QVERIFY(cursorItem);
+        QVERIFY(cursorItem->width() > 1);
+
+        // Typing in Normal mode does not insert text.
+        QTest::keyClick(window, Qt::Key_Q);
+        QCOMPARE(editor->property("text").toString(), QStringLiteral("hello world"));
+
+        // Enter Insert mode with i: thin bar cursor, typing inserts text, Escape returns to Normal.
+        editor->setProperty("cursorPosition", 0);
+        QTest::keyClick(window, Qt::Key_I);
+        QCOMPARE(modeIndicator->property("text").toString(), QStringLiteral("-- INSERT --"));
+        QCOMPARE(cursorItem->width(), qreal(1));
+        typeText(QStringLiteral("say "));
+        QCOMPARE(editor->property("text").toString(), QStringLiteral("say hello world"));
+        QTest::keyClick(window, Qt::Key_Escape);
+        QCOMPARE(modeIndicator->property("text").toString(), QStringLiteral("-- NORMAL --"));
+        QVERIFY(cursorItem->width() > 1);
+
+        // Ctrl+[ also exits Insert mode back to Normal mode.
+        QTest::keyClick(window, Qt::Key_I);
+        QCOMPARE(modeIndicator->property("text").toString(), QStringLiteral("-- INSERT --"));
+        QTest::keyClick(window, Qt::Key_BracketLeft, Qt::ControlModifier);
+        QCOMPARE(modeIndicator->property("text").toString(), QStringLiteral("-- NORMAL --"));
+
+        // Visual Line indicator (-- VISUAL LINE --) and Escape exit.
+        QTest::keyClick(window, 'V', Qt::ShiftModifier);
+        QCOMPARE(modeIndicator->property("text").toString(), QStringLiteral("-- VISUAL LINE --"));
+        QTest::keyClick(window, Qt::Key_Escape);
+        QCOMPARE(modeIndicator->property("text").toString(), QStringLiteral("-- NORMAL --"));
+
+        // Existing shortcuts (Ctrl+B bold, Ctrl+Z undo) keep working in Normal mode.
+        QTest::keyClick(window, Qt::Key_0);
+        QTest::keyClick(window, Qt::Key_V);
+        QCOMPARE(modeIndicator->property("text").toString(), QStringLiteral("-- VISUAL --"));
+        QTest::keyClick(window, Qt::Key_E);
+        QCOMPARE(editor->property("selectedText").toString(), QStringLiteral("say"));
+        QTest::keyClick(window, Qt::Key_B, Qt::ControlModifier);
+        QCOMPARE(editor->property("text").toString(), QStringLiteral("**say** hello world"));
+        QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier);
+        QCOMPARE(editor->property("text").toString(), QStringLiteral("say hello world"));
+        QTest::keyClick(window, Qt::Key_Escape);
+
+        // / opens the existing find bar, and typing in the find bar works unaffected.
+        QTest::keyClick(window, Qt::Key_Slash);
+        QTRY_VERIFY(window->property("searchOpen").toBool());
+        QTRY_VERIFY(searchField->hasActiveFocus());
+        typeText(QStringLiteral("hello"));
+        QCOMPARE(searchField->property("text").toString(), QStringLiteral("hello"));
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!window->property("searchOpen").toBool());
+        QTRY_VERIFY(editor->hasActiveFocus());
+
+        // Unsaved-changes dialog keeps C/D/S unaffected when Vim mode is on.
+        QObject *unsavedDialog = window->findChild<QObject *>(QStringLiteral("unsavedChangesDialog"));
+        QVERIFY(unsavedDialog);
+        QSignalSpy cancelSpy(unsavedDialog, SIGNAL(cancelRequested()));
+        QVERIFY(QMetaObject::invokeMethod(unsavedDialog, "open"));
+        QTRY_VERIFY(unsavedDialog->property("opened").toBool());
+        QTest::keyClick(window, Qt::Key_C);
+        QTRY_VERIFY(!unsavedDialog->property("visible").toBool());
+        QCOMPARE(cancelSpy.count(), 1);
+
+        // Ctrl+Alt+V toggles Vim mode back off and hides the indicator.
+        QMetaObject::invokeMethod(editor, "forceActiveFocus");
+        QTest::keyClick(window, Qt::Key_V, Qt::ControlModifier | Qt::AltModifier);
+        QVERIFY(!backend.vimMode());
+        QVERIFY(!modeIndicator->isVisible());
+        QCOMPARE(cursorItem->width(), qreal(1));
+
+        // Shortcuts dialog lists Ctrl+Alt+V without introducing binding loops.
+        QObject *shortcutsDialog = window->findChild<QObject *>(QStringLiteral("shortcutsDialog"));
+        QVERIFY(shortcutsDialog);
+        const QVariantList shortcuts = shortcutsDialog->property("shortcuts").toList();
+        bool foundVimShortcut = false;
+        for (const QVariant &entry : shortcuts) {
+            if (entry.toMap().value(QStringLiteral("key")).toString() == QStringLiteral("Ctrl+Alt+V")) {
+                foundVimShortcut = true;
+                break;
+            }
+        }
+        QVERIFY(foundVimShortcut);
+        QCOMPARE(bindingLoops.count(), 0);
+    }
+
+    void vimGraphemeClusterStepping() {
+        QTextDocument doc;
+        VimMode vim;
+        vim.setDocument(&doc);
+        vim.setEnabled(true);
+
+        int pos = 0;
+        const auto press = [&](int key, const QString &text, Qt::KeyboardModifiers mods = Qt::NoModifier) -> QVariantMap {
+            const QVariantMap res = vim.handleKey(key, static_cast<int>(mods), text, pos, pos, pos);
+            if (!res.value(QStringLiteral("handled")).toBool())
+                qFatal("Expected VimMode::handleKey to handle key %d (%s)", key, qPrintable(text));
+            pos = res.value(QStringLiteral("cursorPosition")).toInt();
+            return res;
+        };
+
+        // Combining acute accent ("e\u0301x"): h/l/x treat e+\u0301 as one grapheme cluster.
+        doc.setPlainText(QStringLiteral("e\u0301x"));
+        pos = 0;
+        QCOMPARE(vim.clampNormalPosition(1), 0);
+        press(Qt::Key_L, QStringLiteral("l"));
+        QCOMPARE(pos, 2);
+        press(Qt::Key_H, QStringLiteral("h"));
+        QCOMPARE(pos, 0);
+        press(Qt::Key_X, QStringLiteral("x"));
+        QCOMPARE(doc.toPlainText(), QStringLiteral("x"));
+        QCOMPARE(QGuiApplication::clipboard()->text(), QStringLiteral("e\u0301"));
+
+        // ZWJ emoji sequence: h/l/x step over and delete the entire cluster.
+        const QString zwjEmoji = QStringLiteral("\U0001F468\u200D\U0001F469\u200D\U0001F467");
+        doc.setPlainText(QStringLiteral("a") + zwjEmoji + QStringLiteral("b"));
+        pos = 0;
+        QCOMPARE(vim.clampNormalPosition(4), 1);
+        press(Qt::Key_L, QStringLiteral("l"));
+        QCOMPARE(pos, 1);
+        press(Qt::Key_L, QStringLiteral("l"));
+        QCOMPARE(pos, 1 + static_cast<int>(zwjEmoji.size()));
+        press(Qt::Key_H, QStringLiteral("h"));
+        QCOMPARE(pos, 1);
+        press(Qt::Key_X, QStringLiteral("x"));
+        QCOMPARE(doc.toPlainText(), QStringLiteral("ab"));
+        QCOMPARE(QGuiApplication::clipboard()->text(), zwjEmoji);
+    }
+
+    void vimCoalescedUndoForChangeAndOpen() {
+        QTextDocument doc;
+        VimMode vim;
+        vim.setDocument(&doc);
+        vim.setEnabled(true);
+
+        int pos = 0;
+        int selStart = 0;
+        int selEnd = 0;
+        const auto press = [&](int key, const QString &text, Qt::KeyboardModifiers mods = Qt::NoModifier) -> QVariantMap {
+            const QVariantMap res = vim.handleKey(key, static_cast<int>(mods), text, pos, selStart, selEnd);
+            if (!res.value(QStringLiteral("handled")).toBool())
+                qFatal("Expected VimMode::handleKey to handle key %d (%s)", key, qPrintable(text));
+            pos = res.value(QStringLiteral("cursorPosition")).toInt();
+            if (res.value(QStringLiteral("hasSelection")).toBool()) {
+                const int anchor = res.value(QStringLiteral("selectionAnchor")).toInt();
+                selStart = qMin(anchor, pos);
+                selEnd = qMax(anchor, pos);
+            } else {
+                selStart = pos;
+                selEnd = pos;
+            }
+            return res;
+        };
+        const auto insertText = [&](const QString &s) {
+            QTextCursor c(&doc);
+            c.setPosition(pos);
+            c.insertText(s);
+            pos = c.position();
+            selStart = pos;
+            selEnd = pos;
+        };
+
+        // cw + insert + Esc -> single u restores original, Ctrl+R redoes.
+        doc.setPlainText(QStringLiteral("hello world"));
+        pos = selStart = selEnd = 0;
+        press(Qt::Key_C, QStringLiteral("c"));
+        press(Qt::Key_W, QStringLiteral("w"));
+        QCOMPARE(vim.mode(), VimMode::Mode::Insert);
+        insertText(QStringLiteral("hi"));
+        press(Qt::Key_Escape, QString());
+        QCOMPARE(vim.mode(), VimMode::Mode::Normal);
+        QCOMPARE(doc.toPlainText(), QStringLiteral("hi world"));
+        press(Qt::Key_U, QStringLiteral("u"));
+        QCOMPARE(doc.toPlainText(), QStringLiteral("hello world"));
+        press(Qt::Key_R, QString(), Qt::ControlModifier);
+        QCOMPARE(doc.toPlainText(), QStringLiteral("hi world"));
+
+        // cc + insert + Esc -> single u restores original line.
+        doc.setPlainText(QStringLiteral("first\nsecond"));
+        pos = selStart = selEnd = 0;
+        press(Qt::Key_C, QStringLiteral("c"));
+        press(Qt::Key_C, QStringLiteral("c"));
+        QCOMPARE(vim.mode(), VimMode::Mode::Insert);
+        insertText(QStringLiteral("replaced"));
+        press(Qt::Key_Escape, QString());
+        QCOMPARE(doc.toPlainText(), QStringLiteral("replaced\nsecond"));
+        press(Qt::Key_U, QStringLiteral("u"));
+        QCOMPARE(doc.toPlainText(), QStringLiteral("first\nsecond"));
+
+        // Visual c + insert + Esc -> single u restores original selection.
+        doc.setPlainText(QStringLiteral("hello world"));
+        pos = selStart = selEnd = 0;
+        press(Qt::Key_V, QStringLiteral("v"));
+        press(Qt::Key_E, QStringLiteral("e"));
+        press(Qt::Key_C, QStringLiteral("c"));
+        QCOMPARE(vim.mode(), VimMode::Mode::Insert);
+        insertText(QStringLiteral("hey"));
+        press(Qt::Key_Escape, QString());
+        QCOMPARE(doc.toPlainText(), QStringLiteral("hey world"));
+        press(Qt::Key_U, QStringLiteral("u"));
+        QCOMPARE(doc.toPlainText(), QStringLiteral("hello world"));
+
+        // o + insert + Esc -> single u removes both inserted text and opened newline.
+        doc.setPlainText(QStringLiteral("first\nsecond"));
+        pos = selStart = selEnd = 0;
+        press(Qt::Key_O, QStringLiteral("o"));
+        QCOMPARE(vim.mode(), VimMode::Mode::Insert);
+        insertText(QStringLiteral("middle"));
+        press(Qt::Key_Escape, QString());
+        QCOMPARE(doc.toPlainText(), QStringLiteral("first\nmiddle\nsecond"));
+        press(Qt::Key_U, QStringLiteral("u"));
+        QCOMPARE(doc.toPlainText(), QStringLiteral("first\nsecond"));
+
+        // O + insert + Esc -> single u removes both inserted text and opened newline.
+        doc.setPlainText(QStringLiteral("first\nsecond"));
+        pos = selStart = selEnd = 0;
+        press(Qt::Key_O, QStringLiteral("O"), Qt::ShiftModifier);
+        QCOMPARE(vim.mode(), VimMode::Mode::Insert);
+        insertText(QStringLiteral("top"));
+        press(Qt::Key_Escape, QString());
+        QCOMPARE(doc.toPlainText(), QStringLiteral("top\nfirst\nsecond"));
+        press(Qt::Key_U, QStringLiteral("u"));
+        QCOMPARE(doc.toPlainText(), QStringLiteral("first\nsecond"));
+    }
+
+    void vimWrappedParagraphOperatorMotion() {
+        QTextDocument wrapped;
+        QFont mono(QStringLiteral("IBM Plex Mono"));
+        mono.setPixelSize(16);
+        wrapped.setDefaultFont(mono);
+        wrapped.setPlainText(
+            QStringLiteral("alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu"));
+        wrapped.setTextWidth(160);
+        wrapped.documentLayout()->documentSize();
+
+        const QTextBlock block = wrapped.firstBlock();
+        QVERIFY2(block.layout()->lineCount() >= 3,
+                 "Expected long paragraph to wrap into at least 3 visual lines");
+        const int row2Start = block.layout()->lineAt(2).textStart();
+        const QString expectedRemaining = block.text().mid(row2Start);
+        QVERIFY(!expectedRemaining.isEmpty());
+
+        VimMode vim;
+        vim.setDocument(&wrapped);
+        vim.setEnabled(true);
+
+        int pos = 0;
+        const auto press = [&](int key, const QString &text, Qt::KeyboardModifiers mods = Qt::NoModifier) -> QVariantMap {
+            const QVariantMap res = vim.handleKey(key, static_cast<int>(mods), text, pos, pos, pos);
+            if (!res.value(QStringLiteral("handled")).toBool())
+                qFatal("Expected VimMode::handleKey to handle key %d (%s)", key, qPrintable(text));
+            pos = res.value(QStringLiteral("cursorPosition")).toInt();
+            return res;
+        };
+
+        // dj from visual row 0 deletes only the first 2 visual rows, keeping row 3+ intact.
+        press(Qt::Key_D, QStringLiteral("d"));
+        press(Qt::Key_J, QStringLiteral("j"));
+        QCOMPARE(wrapped.toPlainText(), expectedRemaining);
+    }
+
+    void vimVisualResyncsAfterExternalEdit() {
+        QTextDocument doc;
+        doc.setPlainText(QStringLiteral("say"));
+        VimMode vim;
+        vim.setDocument(&doc);
+        vim.setEnabled(true);
+
+        int pos = 0;
+        int selStart = 0;
+        int selEnd = 0;
+        const auto press = [&](int key, const QString &text, Qt::KeyboardModifiers mods = Qt::NoModifier) -> QVariantMap {
+            const QVariantMap res = vim.handleKey(key, static_cast<int>(mods), text, pos, selStart, selEnd);
+            if (!res.value(QStringLiteral("handled")).toBool())
+                qFatal("Expected VimMode::handleKey to handle key %d (%s)", key, qPrintable(text));
+            pos = res.value(QStringLiteral("cursorPosition")).toInt();
+            if (res.value(QStringLiteral("hasSelection")).toBool()) {
+                const int anchor = res.value(QStringLiteral("selectionAnchor")).toInt();
+                selStart = qMin(anchor, pos);
+                selEnd = qMax(anchor, pos);
+            } else {
+                selStart = pos;
+                selEnd = pos;
+            }
+            return res;
+        };
+
+        // ve selects "say".
+        press(Qt::Key_V, QStringLiteral("v"));
+        press(Qt::Key_E, QStringLiteral("e"));
+        QCOMPARE(vim.mode(), VimMode::Mode::Visual);
+        QCOMPARE(selStart, 0);
+        QCOMPARE(selEnd, 3);
+
+        // Simulate external Ctrl+B wrapping "say" into "**say**" with "say" selected at (2, 5).
+        QTextCursor cursor(&doc);
+        cursor.setPosition(0);
+        cursor.setPosition(3, QTextCursor::KeepAnchor);
+        cursor.insertText(QStringLiteral("**say**"));
+        selStart = 2;
+        selEnd = 5;
+        pos = 5;
+
+        // Pressing d deletes the live selection ("say"), leaving "****".
+        press(Qt::Key_D, QStringLiteral("d"));
+        QCOMPARE(vim.mode(), VimMode::Mode::Normal);
+        QCOMPARE(doc.toPlainText(), QStringLiteral("****"));
+        QCOMPARE(QGuiApplication::clipboard()->text(), QStringLiteral("say"));
+    }
+
+    void vimWordMotionsWithCombiningMarks() {
+        QTextDocument doc;
+        VimMode vim;
+        vim.setDocument(&doc);
+        vim.setEnabled(true);
+
+        int pos = 0;
+        const auto press = [&](int key, const QString &text, Qt::KeyboardModifiers mods = Qt::NoModifier) -> QVariantMap {
+            const QVariantMap res = vim.handleKey(key, static_cast<int>(mods), text, pos, pos, pos);
+            if (!res.value(QStringLiteral("handled")).toBool())
+                qFatal("Expected VimMode::handleKey to handle key %d (%s)", key, qPrintable(text));
+            pos = res.value(QStringLiteral("cursorPosition")).toInt();
+            return res;
+        };
+
+        // Decomposed combining mark in "e\u0301lan time": w/e/b/cw keep e+\u0301 grouped.
+        doc.setPlainText(QStringLiteral("e\u0301lan time"));
+        pos = 0;
+        press(Qt::Key_W, QStringLiteral("w"));
+        QCOMPARE(pos, 6);
+        press(Qt::Key_B, QStringLiteral("b"));
+        QCOMPARE(pos, 0);
+        press(Qt::Key_E, QStringLiteral("e"));
+        QCOMPARE(pos, 4);
+        press(Qt::Key_E, QStringLiteral("e"));
+        QCOMPARE(pos, 9);
+
+        pos = 0;
+        press(Qt::Key_C, QStringLiteral("c"));
+        press(Qt::Key_W, QStringLiteral("w"));
+        QCOMPARE(vim.mode(), VimMode::Mode::Insert);
+        QCOMPARE(doc.toPlainText(), QStringLiteral(" time"));
+        QCOMPARE(QGuiApplication::clipboard()->text(), QStringLiteral("e\u0301lan"));
+        {
+            QTextCursor c(&doc);
+            c.setPosition(pos);
+            c.insertText(QStringLiteral("new"));
+            pos = c.position();
+        }
+        press(Qt::Key_Escape, QString());
+        QCOMPARE(doc.toPlainText(), QStringLiteral("new time"));
+
+        // Single-grapheme word with combining mark ("e\u0301 time").
+        doc.setPlainText(QStringLiteral("e\u0301 time"));
+        pos = 0;
+        press(Qt::Key_W, QStringLiteral("w"));
+        QCOMPARE(pos, 3);
+        press(Qt::Key_B, QStringLiteral("b"));
+        QCOMPARE(pos, 0);
+        press(Qt::Key_E, QStringLiteral("e"));
+        QCOMPARE(pos, 6);
+        pos = 0;
+        press(Qt::Key_C, QStringLiteral("c"));
+        press(Qt::Key_W, QStringLiteral("w"));
+        QCOMPARE(doc.toPlainText(), QStringLiteral(" time"));
+        QCOMPARE(QGuiApplication::clipboard()->text(), QStringLiteral("e\u0301"));
+        press(Qt::Key_Escape, QString());
+    }
+
+    void vimCoalescedNoOpChangeClearsRedo() {
+        QTextDocument doc;
+        doc.setPlainText(QStringLiteral("hello"));
+        {
+            QTextCursor c(&doc);
+            c.movePosition(QTextCursor::End);
+            c.insertText(QStringLiteral(" world"));
+        }
+        QCOMPARE(doc.toPlainText(), QStringLiteral("hello world"));
+        QVERIFY(doc.isUndoAvailable());
+
+        VimMode vim;
+        vim.setDocument(&doc);
+        vim.setEnabled(true);
+
+        int pos = 0;
+        const auto press = [&](int key, const QString &text, Qt::KeyboardModifiers mods = Qt::NoModifier) -> QVariantMap {
+            const QVariantMap res = vim.handleKey(key, static_cast<int>(mods), text, pos, pos, pos);
+            if (!res.value(QStringLiteral("handled")).toBool())
+                qFatal("Expected VimMode::handleKey to handle key %d (%s)", key, qPrintable(text));
+            pos = res.value(QStringLiteral("cursorPosition")).toInt();
+            return res;
+        };
+
+        // cw at 0, retype identical "hello", Escape: stale intermediate deletion must not stay on redo stack.
+        press(Qt::Key_C, QStringLiteral("c"));
+        press(Qt::Key_W, QStringLiteral("w"));
+        QCOMPARE(vim.mode(), VimMode::Mode::Insert);
+        {
+            QTextCursor c(&doc);
+            c.setPosition(pos);
+            c.insertText(QStringLiteral("hello"));
+            pos = c.position();
+        }
+        press(Qt::Key_Escape, QString());
+        QCOMPARE(vim.mode(), VimMode::Mode::Normal);
+        QCOMPARE(doc.toPlainText(), QStringLiteral("hello world"));
+        QVERIFY(!doc.isRedoAvailable());
+
+        press(Qt::Key_R, QString(), Qt::ControlModifier);
+        QCOMPARE(doc.toPlainText(), QStringLiteral("hello world"));
+        doc.redo();
+        QCOMPARE(doc.toPlainText(), QStringLiteral("hello world"));
+
+        // Earlier undo history remains intact.
+        press(Qt::Key_U, QStringLiteral("u"));
+        QCOMPARE(doc.toPlainText(), QStringLiteral("hello"));
     }
 
 private:
