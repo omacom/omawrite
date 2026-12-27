@@ -17,6 +17,7 @@ class QFont;
 class QTextDocument;
 class QWindow;
 class QLockFile;
+class VimMode;
 
 class Backend : public QObject {
     Q_OBJECT
@@ -36,6 +37,8 @@ class Backend : public QObject {
     Q_PROPERTY(QString themePanelBackground READ themePanelBackground NOTIFY themeColorsChanged)
     Q_PROPERTY(QString editorFont READ editorFont WRITE setEditorFont NOTIFY editorFontChanged)
     Q_PROPERTY(QStringList availableFonts READ availableFonts CONSTANT)
+    Q_PROPERTY(bool vimMode READ vimMode WRITE setVimMode NOTIFY vimModeChanged)
+    Q_PROPERTY(QObject *vim READ vimObject CONSTANT)
 
 public:
     explicit Backend(QObject *parent = nullptr);
@@ -64,6 +67,11 @@ public:
     QString editorFont() const { return m_editorFont; }
     void setEditorFont(const QString &family);
     QStringList availableFonts() const;
+    bool vimMode() const { return m_vimMode; }
+    void setVimMode(bool enabled);
+    Q_INVOKABLE void toggleVimMode();
+    VimMode *vim() const { return m_vim; }
+    QObject *vimObject() const;
     static QString defaultEditorFont();
     static QStringList selectableFontFamilies(const QStringList &families);
     static int countWords(const QString &text);
@@ -123,6 +131,7 @@ signals:
     void textScaleChanged();
     void themeColorsChanged();
     void editorFontChanged();
+    void vimModeChanged();
     void saveFailed();
     void openDialogRequested();
     void saveDialogRequested(const QUrl &suggestedUrl);
@@ -207,6 +216,8 @@ private:
     QString m_themePanelBackground;
     QString m_themeSelectionForeground;
     QString m_editorFont;
+    bool m_vimMode = false;
+    VimMode *m_vim = nullptr;
     QFileSystemWatcher m_themeWatcher;
     QTimer m_themeReloadTimer;
 };

@@ -302,6 +302,11 @@ ApplicationWindow {
         onActivated: win.moveSearch(1)
     }
 
+    Shortcut {
+        sequence: "Ctrl+Alt+V"
+        onActivated: backend.toggleVimMode()
+    }
+
     Connections {
         target: backend
 
@@ -345,6 +350,20 @@ ApplicationWindow {
             externalChangeDialog.deleted = deleted;
             externalChangeDialog.locallyModified = locallyModified;
             externalChangeDialog.open();
+        }
+
+        function onVimModeChanged() {
+            editor.deselect();
+            if (backend.vimMode)
+                editor.cursorPosition = backend.vim.clampNormalPosition(editor.cursorPosition);
+        }
+    }
+
+    Connections {
+        target: backend.vim
+
+        function onFindRequested() {
+            win.openSearch(false);
         }
     }
 
@@ -695,12 +714,32 @@ ApplicationWindow {
                 // first frame). Fall back to Qt's scalable renderer there.
                 renderType: Screen.devicePixelRatio % 1 === 0 ? TextEdit.NativeRendering : TextEdit.QtRendering
                 cursorDelegate: Rectangle {
-                    width: 1
-                    color: win.textColor
+                    objectName: "editorCursor"
+                    readonly property bool blockStyle: backend.vimMode && backend.vim.blockCursor
+                    width: blockStyle
+                        ? editor.blockCursorWidth(editor.cursorPosition,
+                                                  writerFontMetrics.averageCharacterWidth)
+                        : 1
+                    color: blockStyle
+                        ? Qt.rgba(win.textColor.r, win.textColor.g, win.textColor.b, 0.35)
+                        : win.textColor
+                    border.width: blockStyle ? 1 : 0
+                    border.color: win.textColor
                 }
                 onCursorRectangleChanged: editorFlick.ensureCursorVisible()
                 onCursorPositionChanged: backend.setCaretPosition(cursorPosition)
                 onFontChanged: backend.documentFontChanged()
+
+                function blockCursorWidth(pos, averageWidth) {
+                    var fallback = Math.max(4, Math.round(averageWidth));
+                    if (pos < 0 || pos >= length)
+                        return fallback;
+                    var ch = getText(pos, pos + 1);
+                    if (ch.length === 0 || ch === "\n" || ch === "\r" || ch === "\t")
+                        return fallback;
+                    var w = writerFontMetrics.advanceWidth(ch);
+                    return Math.max(4, Math.round(w > 0 ? w : fallback));
+                }
 
                 // The document's own characters, where `text` turns non-breaking
                 // spaces into spaces; read this for text that is written back.
@@ -986,6 +1025,22 @@ ApplicationWindow {
                         return;
                     }
 
+                    if (backend.vimMode) {
+                        var vimResult = backend.vim.handleKey(
+                            event.key, event.modifiers, event.text,
+                            editor.cursorPosition, editor.selectionStart, editor.selectionEnd);
+                        if (vimResult.handled) {
+                            if (vimResult.hasSelection) {
+                                editor.select(vimResult.selectionAnchor, vimResult.cursorPosition);
+                            } else {
+                                editor.deselect();
+                                editor.cursorPosition = vimResult.cursorPosition;
+                            }
+                            event.accepted = true;
+                            return;
+                        }
+                    }
+
                     var pageKey = event.key === Qt.Key_PageDown || event.key === Qt.Key_PageUp;
                     var documentEdgeKey = (event.key === Qt.Key_Home || event.key === Qt.Key_End)
                         && (event.modifiers & Qt.ControlModifier);
@@ -1146,6 +1201,75 @@ ApplicationWindow {
                 tooltipColor: win.panelColor
                 tooltipTextColor: win.textColor
                 onClicked: fontPicker.opened ? fontPicker.close() : fontPicker.open()
+            }
+
+            Item {
+                id: vimButton
+                objectName: "vimButton"
+                width: vimButtonLabel.implicitWidth
+                height: win.scaledSize(16)
+                anchors.verticalCenter: parent.verticalCenter
+
+                signal clicked()
+                onClicked: {
+                    backend.toggleVimMode();
+                    editor.forceActiveFocus();
+                }
+
+                Accessible.role: Accessible.Button
+                Accessible.name: qsTr("Vim Mode")
+                Accessible.checkable: true
+                Accessible.checked: backend.vimMode
+                Accessible.onPressAction: vimButton.clicked()
+
+                Label {
+                    id: vimButtonLabel
+                    anchors.centerIn: parent
+                    text: "Vim"
+                    color: backend.vimMode ? win.textColor : win.mutedColor
+                    opacity: backend.vimMode ? 0.9 : 0.55
+                    font.family: "IBM Plex Mono"
+                    font.pixelSize: win.scaledSize(11)
+                    font.bold: backend.vimMode
+                }
+
+                ToolTip {
+                    id: vimButtonTip
+                    visible: vimHitArea.containsMouse
+                    text: qsTr("Vim Mode")
+                    background: Rectangle {
+                        radius: 4
+                        color: win.panelColor
+                    }
+                    contentItem: Text {
+                        text: vimButtonTip.text
+                        font: vimButtonTip.font
+                        color: win.textColor
+                    }
+                }
+
+                MouseArea {
+                    id: vimHitArea
+                    anchors.centerIn: parent
+                    width: parent.width + win.scaledSize(12)
+                    height: win.scaledSize(28)
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: vimButton.clicked()
+                }
+            }
+
+            Label {
+                id: vimModeIndicator
+                objectName: "vimModeIndicator"
+                text: backend.vim.modeLabel
+                visible: backend.vimMode && text !== ""
+                color: win.textColor
+                opacity: 0.75
+                font.family: "IBM Plex Mono"
+                font.pixelSize: win.scaledSize(11)
+                font.bold: true
+                anchors.verticalCenter: parent.verticalCenter
             }
 
             Label {
