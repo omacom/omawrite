@@ -8,6 +8,7 @@
 
 class QTextBlock;
 class QTextDocument;
+class QTextLayout;
 
 class VimMode : public QObject {
     Q_OBJECT
@@ -60,7 +61,10 @@ private:
 
     int docLength() const;
     QString documentText() const;
+    QTextLayout *ensureBlockLayout(const QTextBlock &block) const;
     void setMode(Mode mode);
+    void beginCoalescedInsert(int baseUndoSteps);
+    void finishCoalescedInsert();
     void clearPending();
     void resetPreferredColumn();
 
@@ -84,7 +88,8 @@ private:
     int applyPaste(int pos, int count, bool before);
     int deleteChars(int pos, int count);
 
-    QVariantMap visualResult() const;
+    void syncVisualSelection(int cursorPosition, int selectionStart, int selectionEnd);
+    QVariantMap visualResult();
     QVariantMap handleVisualKey(const QString &cmd, int count, bool hasCount);
     QVariantMap handleMotion(const QString &cmd, int pos, int count, bool hasCount);
     QVariantMap handleOperatorMotion(QChar op, const QString &cmd, int pos, int count, bool hasCount);
@@ -99,6 +104,12 @@ private:
 
     int m_visualAnchor = 0;
     int m_visualCursor = 0;
+    int m_lastVisualSelStart = -1;
+    int m_lastVisualSelEnd = -1;
+
+    bool m_coalesceInsertPending = false;
+    int m_coalesceBaseUndoSteps = 0;
+    bool m_coalescing = false;
 
     bool m_hasPreferredX = false;
     qreal m_preferredX = 0.0;

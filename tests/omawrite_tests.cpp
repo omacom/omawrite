@@ -4885,11 +4885,21 @@ private slots:
         vim.setEnabled(true);
 
         int pos = 0;
+        int selStart = 0;
+        int selEnd = 0;
         const auto press = [&](int key, const QString &text, Qt::KeyboardModifiers mods = Qt::NoModifier) -> QVariantMap {
-            const QVariantMap res = vim.handleKey(key, static_cast<int>(mods), text, pos, pos, pos);
+            const QVariantMap res = vim.handleKey(key, static_cast<int>(mods), text, pos, selStart, selEnd);
             if (!res.value(QStringLiteral("handled")).toBool())
                 qFatal("Expected VimMode::handleKey to handle key %d (%s)", key, qPrintable(text));
             pos = res.value(QStringLiteral("cursorPosition")).toInt();
+            if (res.value(QStringLiteral("hasSelection")).toBool()) {
+                const int anchor = res.value(QStringLiteral("selectionAnchor")).toInt();
+                selStart = qMin(anchor, pos);
+                selEnd = qMax(anchor, pos);
+            } else {
+                selStart = pos;
+                selEnd = pos;
+            }
             return res;
         };
 
@@ -5097,6 +5107,230 @@ private slots:
         }
         QVERIFY(foundVimShortcut);
         QCOMPARE(bindingLoops.count(), 0);
+    }
+
+    void vimGraphemeClusterStepping() {
+        QTextDocument doc;
+        VimMode vim;
+        vim.setDocument(&doc);
+        vim.setEnabled(true);
+
+        int pos = 0;
+        const auto press = [&](int key, const QString &text, Qt::KeyboardModifiers mods = Qt::NoModifier) -> QVariantMap {
+            const QVariantMap res = vim.handleKey(key, static_cast<int>(mods), text, pos, pos, pos);
+            if (!res.value(QStringLiteral("handled")).toBool())
+                qFatal("Expected VimMode::handleKey to handle key %d (%s)", key, qPrintable(text));
+            pos = res.value(QStringLiteral("cursorPosition")).toInt();
+            return res;
+        };
+
+        // Combining acute accent ("e\u0301x"): h/l/x treat e+\u0301 as one grapheme cluster.
+        doc.setPlainText(QStringLiteral("e\u0301x"));
+        pos = 0;
+        QCOMPARE(vim.clampNormalPosition(1), 0);
+        press(Qt::Key_L, QStringLiteral("l"));
+        QCOMPARE(pos, 2);
+        press(Qt::Key_H, QStringLiteral("h"));
+        QCOMPARE(pos, 0);
+        press(Qt::Key_X, QStringLiteral("x"));
+        QCOMPARE(doc.toPlainText(), QStringLiteral("x"));
+        QCOMPARE(QGuiApplication::clipboard()->text(), QStringLiteral("e\u0301"));
+
+        // ZWJ emoji sequence: h/l/x step over and delete the entire cluster.
+        const QString zwjEmoji = QStringLiteral("\U0001F468\u200D\U0001F469\u200D\U0001F467");
+        doc.setPlainText(QStringLiteral("a") + zwjEmoji + QStringLiteral("b"));
+        pos = 0;
+        QCOMPARE(vim.clampNormalPosition(4), 1);
+        press(Qt::Key_L, QStringLiteral("l"));
+        QCOMPARE(pos, 1);
+        press(Qt::Key_L, QStringLiteral("l"));
+        QCOMPARE(pos, 1 + static_cast<int>(zwjEmoji.size()));
+        press(Qt::Key_H, QStringLiteral("h"));
+        QCOMPARE(pos, 1);
+        press(Qt::Key_X, QStringLiteral("x"));
+        QCOMPARE(doc.toPlainText(), QStringLiteral("ab"));
+        QCOMPARE(QGuiApplication::clipboard()->text(), zwjEmoji);
+    }
+
+    void vimCoalescedUndoForChangeAndOpen() {
+        QTextDocument doc;
+        VimMode vim;
+        vim.setDocument(&doc);
+        vim.setEnabled(true);
+
+        int pos = 0;
+        int selStart = 0;
+        int selEnd = 0;
+        const auto press = [&](int key, const QString &text, Qt::KeyboardModifiers mods = Qt::NoModifier) -> QVariantMap {
+            const QVariantMap res = vim.handleKey(key, static_cast<int>(mods), text, pos, selStart, selEnd);
+            if (!res.value(QStringLiteral("handled")).toBool())
+                qFatal("Expected VimMode::handleKey to handle key %d (%s)", key, qPrintable(text));
+            pos = res.value(QStringLiteral("cursorPosition")).toInt();
+            if (res.value(QStringLiteral("hasSelection")).toBool()) {
+                const int anchor = res.value(QStringLiteral("selectionAnchor")).toInt();
+                selStart = qMin(anchor, pos);
+                selEnd = qMax(anchor, pos);
+            } else {
+                selStart = pos;
+                selEnd = pos;
+            }
+            return res;
+        };
+        const auto insertText = [&](const QString &s) {
+            QTextCursor c(&doc);
+            c.setPosition(pos);
+            c.insertText(s);
+            pos = c.position();
+            selStart = pos;
+            selEnd = pos;
+        };
+
+        // cw + insert + Esc -> single u restores original, Ctrl+R redoes.
+        doc.setPlainText(QStringLiteral("hello world"));
+        pos = selStart = selEnd = 0;
+        press(Qt::Key_C, QStringLiteral("c"));
+        press(Qt::Key_W, QStringLiteral("w"));
+        QCOMPARE(vim.mode(), VimMode::Mode::Insert);
+        insertText(QStringLiteral("hi"));
+        press(Qt::Key_Escape, QString());
+        QCOMPARE(vim.mode(), VimMode::Mode::Normal);
+        QCOMPARE(doc.toPlainText(), QStringLiteral("hi world"));
+        press(Qt::Key_U, QStringLiteral("u"));
+        QCOMPARE(doc.toPlainText(), QStringLiteral("hello world"));
+        press(Qt::Key_R, QString(), Qt::ControlModifier);
+        QCOMPARE(doc.toPlainText(), QStringLiteral("hi world"));
+
+        // cc + insert + Esc -> single u restores original line.
+        doc.setPlainText(QStringLiteral("first\nsecond"));
+        pos = selStart = selEnd = 0;
+        press(Qt::Key_C, QStringLiteral("c"));
+        press(Qt::Key_C, QStringLiteral("c"));
+        QCOMPARE(vim.mode(), VimMode::Mode::Insert);
+        insertText(QStringLiteral("replaced"));
+        press(Qt::Key_Escape, QString());
+        QCOMPARE(doc.toPlainText(), QStringLiteral("replaced\nsecond"));
+        press(Qt::Key_U, QStringLiteral("u"));
+        QCOMPARE(doc.toPlainText(), QStringLiteral("first\nsecond"));
+
+        // Visual c + insert + Esc -> single u restores original selection.
+        doc.setPlainText(QStringLiteral("hello world"));
+        pos = selStart = selEnd = 0;
+        press(Qt::Key_V, QStringLiteral("v"));
+        press(Qt::Key_E, QStringLiteral("e"));
+        press(Qt::Key_C, QStringLiteral("c"));
+        QCOMPARE(vim.mode(), VimMode::Mode::Insert);
+        insertText(QStringLiteral("hey"));
+        press(Qt::Key_Escape, QString());
+        QCOMPARE(doc.toPlainText(), QStringLiteral("hey world"));
+        press(Qt::Key_U, QStringLiteral("u"));
+        QCOMPARE(doc.toPlainText(), QStringLiteral("hello world"));
+
+        // o + insert + Esc -> single u removes both inserted text and opened newline.
+        doc.setPlainText(QStringLiteral("first\nsecond"));
+        pos = selStart = selEnd = 0;
+        press(Qt::Key_O, QStringLiteral("o"));
+        QCOMPARE(vim.mode(), VimMode::Mode::Insert);
+        insertText(QStringLiteral("middle"));
+        press(Qt::Key_Escape, QString());
+        QCOMPARE(doc.toPlainText(), QStringLiteral("first\nmiddle\nsecond"));
+        press(Qt::Key_U, QStringLiteral("u"));
+        QCOMPARE(doc.toPlainText(), QStringLiteral("first\nsecond"));
+
+        // O + insert + Esc -> single u removes both inserted text and opened newline.
+        doc.setPlainText(QStringLiteral("first\nsecond"));
+        pos = selStart = selEnd = 0;
+        press(Qt::Key_O, QStringLiteral("O"), Qt::ShiftModifier);
+        QCOMPARE(vim.mode(), VimMode::Mode::Insert);
+        insertText(QStringLiteral("top"));
+        press(Qt::Key_Escape, QString());
+        QCOMPARE(doc.toPlainText(), QStringLiteral("top\nfirst\nsecond"));
+        press(Qt::Key_U, QStringLiteral("u"));
+        QCOMPARE(doc.toPlainText(), QStringLiteral("first\nsecond"));
+    }
+
+    void vimWrappedParagraphOperatorMotion() {
+        QTextDocument wrapped;
+        QFont mono(QStringLiteral("IBM Plex Mono"));
+        mono.setPixelSize(16);
+        wrapped.setDefaultFont(mono);
+        wrapped.setPlainText(
+            QStringLiteral("alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu"));
+        wrapped.setTextWidth(160);
+        wrapped.documentLayout()->documentSize();
+
+        const QTextBlock block = wrapped.firstBlock();
+        QVERIFY2(block.layout()->lineCount() >= 3,
+                 "Expected long paragraph to wrap into at least 3 visual lines");
+        const int row2Start = block.layout()->lineAt(2).textStart();
+        const QString expectedRemaining = block.text().mid(row2Start);
+        QVERIFY(!expectedRemaining.isEmpty());
+
+        VimMode vim;
+        vim.setDocument(&wrapped);
+        vim.setEnabled(true);
+
+        int pos = 0;
+        const auto press = [&](int key, const QString &text, Qt::KeyboardModifiers mods = Qt::NoModifier) -> QVariantMap {
+            const QVariantMap res = vim.handleKey(key, static_cast<int>(mods), text, pos, pos, pos);
+            if (!res.value(QStringLiteral("handled")).toBool())
+                qFatal("Expected VimMode::handleKey to handle key %d (%s)", key, qPrintable(text));
+            pos = res.value(QStringLiteral("cursorPosition")).toInt();
+            return res;
+        };
+
+        // dj from visual row 0 deletes only the first 2 visual rows, keeping row 3+ intact.
+        press(Qt::Key_D, QStringLiteral("d"));
+        press(Qt::Key_J, QStringLiteral("j"));
+        QCOMPARE(wrapped.toPlainText(), expectedRemaining);
+    }
+
+    void vimVisualResyncsAfterExternalEdit() {
+        QTextDocument doc;
+        doc.setPlainText(QStringLiteral("say"));
+        VimMode vim;
+        vim.setDocument(&doc);
+        vim.setEnabled(true);
+
+        int pos = 0;
+        int selStart = 0;
+        int selEnd = 0;
+        const auto press = [&](int key, const QString &text, Qt::KeyboardModifiers mods = Qt::NoModifier) -> QVariantMap {
+            const QVariantMap res = vim.handleKey(key, static_cast<int>(mods), text, pos, selStart, selEnd);
+            if (!res.value(QStringLiteral("handled")).toBool())
+                qFatal("Expected VimMode::handleKey to handle key %d (%s)", key, qPrintable(text));
+            pos = res.value(QStringLiteral("cursorPosition")).toInt();
+            if (res.value(QStringLiteral("hasSelection")).toBool()) {
+                const int anchor = res.value(QStringLiteral("selectionAnchor")).toInt();
+                selStart = qMin(anchor, pos);
+                selEnd = qMax(anchor, pos);
+            } else {
+                selStart = pos;
+                selEnd = pos;
+            }
+            return res;
+        };
+
+        // ve selects "say".
+        press(Qt::Key_V, QStringLiteral("v"));
+        press(Qt::Key_E, QStringLiteral("e"));
+        QCOMPARE(vim.mode(), VimMode::Mode::Visual);
+        QCOMPARE(selStart, 0);
+        QCOMPARE(selEnd, 3);
+
+        // Simulate external Ctrl+B wrapping "say" into "**say**" with "say" selected at (2, 5).
+        QTextCursor cursor(&doc);
+        cursor.setPosition(0);
+        cursor.setPosition(3, QTextCursor::KeepAnchor);
+        cursor.insertText(QStringLiteral("**say**"));
+        selStart = 2;
+        selEnd = 5;
+        pos = 5;
+
+        // Pressing d deletes the live selection ("say"), leaving "****".
+        press(Qt::Key_D, QStringLiteral("d"));
+        QCOMPARE(vim.mode(), VimMode::Mode::Normal);
+        QCOMPARE(doc.toPlainText(), QStringLiteral("****"));
+        QCOMPARE(QGuiApplication::clipboard()->text(), QStringLiteral("say"));
     }
 
 private:

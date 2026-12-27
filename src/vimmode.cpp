@@ -39,11 +39,23 @@ QString normalizeLineEndings(QString text) {
     return text;
 }
 
+int snapToGraphemeBoundary(const QString &line, int pos) {
+    const int len = static_cast<int>(line.size());
+    if (len == 0)
+        return 0;
+    int clamped = qBound(0, pos, len - 1);
+    QTextLayout layout(line);
+    if (clamped > 0 && !layout.isValidCursorPosition(clamped))
+        clamped = layout.previousCursorPosition(clamped, QTextLayout::SkipCharacters);
+    return clamped;
+}
+
 }
 
 VimMode::VimMode(QObject *parent) : QObject(parent) {}
 
 void VimMode::setDocument(QTextDocument *document) {
+    m_coalesceInsertPending = false;
     m_document = document;
     resetState();
 }
@@ -55,6 +67,9 @@ void VimMode::setEnabled(bool enabled) {
     m_enabled = enabled;
     const Mode previousMode = m_mode;
     m_mode = Mode::Normal;
+    m_coalesceInsertPending = false;
+    m_lastVisualSelStart = -1;
+    m_lastVisualSelEnd = -1;
     clearPending();
     resetPreferredColumn();
     emit enabledChanged();
@@ -84,10 +99,13 @@ bool VimMode::blockCursor() const {
 }
 
 void VimMode::resetState() {
+    m_coalesceInsertPending = false;
     clearPending();
     resetPreferredColumn();
     m_visualAnchor = 0;
     m_visualCursor = 0;
+    m_lastVisualSelStart = -1;
+    m_lastVisualSelEnd = -1;
     setMode(Mode::Normal);
 }
 
@@ -160,20 +178,40 @@ int VimMode::firstNonBlank(const QTextBlock &block) {
 
 int VimMode::nextCharPos(const QString &text, int pos) {
     const int len = static_cast<int>(text.size());
+    if (pos < 0)
+        pos = 0;
     if (pos >= len)
         return len;
-    if (text.at(pos).isHighSurrogate() && pos + 1 < len && text.at(pos + 1).isLowSurrogate())
-        return pos + 2;
-    return pos + 1;
+    if (text.at(pos) == QLatin1Char('\n'))
+        return pos + 1;
+
+    const int lineStart = static_cast<int>(text.lastIndexOf(QLatin1Char('\n'), pos)) + 1;
+    const int nextNl = static_cast<int>(text.indexOf(QLatin1Char('\n'), pos));
+    const int lineEnd = nextNl < 0 ? len : nextNl;
+    const QString line = (lineStart == 0 && lineEnd == len)
+        ? text
+        : text.mid(lineStart, lineEnd - lineStart);
+    QTextLayout layout(line);
+    return lineStart + layout.nextCursorPosition(pos - lineStart, QTextLayout::SkipCharacters);
 }
 
 int VimMode::prevCharPos(const QString &text, int pos) {
-    if (pos <= 0)
+    const int len = static_cast<int>(text.size());
+    if (pos <= 0 || len == 0)
         return 0;
-    --pos;
-    if (pos > 0 && text.at(pos).isLowSurrogate() && text.at(pos - 1).isHighSurrogate())
-        --pos;
-    return pos;
+    if (pos > len)
+        pos = len;
+    if (text.at(pos - 1) == QLatin1Char('\n'))
+        return pos - 1;
+
+    const int lineStart = static_cast<int>(text.lastIndexOf(QLatin1Char('\n'), pos - 1)) + 1;
+    const int nextNl = static_cast<int>(text.indexOf(QLatin1Char('\n'), pos - 1));
+    const int lineEnd = nextNl < 0 ? len : nextNl;
+    const QString line = (lineStart == 0 && lineEnd == len)
+        ? text
+        : text.mid(lineStart, lineEnd - lineStart);
+    QTextLayout layout(line);
+    return lineStart + layout.previousCursorPosition(pos - lineStart, QTextLayout::SkipCharacters);
 }
 
 int VimMode::docLength() const {
@@ -188,12 +226,66 @@ QString VimMode::documentText() const {
     return text;
 }
 
+QTextLayout *VimMode::ensureBlockLayout(const QTextBlock &block) const {
+    QTextLayout *layout = block.layout();
+    if (layout && layout->lineCount() == 0 && m_document && m_document->textWidth() > 0) {
+        if (auto *docLayout = m_document->documentLayout())
+            docLayout->blockBoundingRect(block);
+        layout = block.layout();
+    }
+    return layout;
+}
+
 void VimMode::setMode(Mode mode) {
     if (m_mode == mode)
         return;
+    if (m_mode == Mode::Insert && mode != Mode::Insert)
+        finishCoalescedInsert();
     m_mode = mode;
+    if (m_mode != Mode::Visual && m_mode != Mode::VisualLine) {
+        m_lastVisualSelStart = -1;
+        m_lastVisualSelEnd = -1;
+    }
     emit modeChanged();
     emit stateChanged();
+}
+
+void VimMode::beginCoalescedInsert(int baseUndoSteps) {
+    m_coalesceBaseUndoSteps = baseUndoSteps;
+    m_coalesceInsertPending = true;
+}
+
+void VimMode::finishCoalescedInsert() {
+    if (!m_coalesceInsertPending || !m_document || m_coalescing)
+        return;
+    m_coalesceInsertPending = false;
+    if (m_document->availableUndoSteps() <= m_coalesceBaseUndoSteps + 1)
+        return;
+
+    m_coalescing = true;
+    const QString finalText = documentText();
+    while (m_document->availableUndoSteps() > m_coalesceBaseUndoSteps
+           && m_document->isUndoAvailable()) {
+        m_document->undo();
+    }
+    const QString baseText = documentText();
+    if (baseText != finalText) {
+        const int baseLen = static_cast<int>(baseText.size());
+        const int finalLen = static_cast<int>(finalText.size());
+        const int minLen = qMin(baseLen, finalLen);
+        int prefixLen = 0;
+        while (prefixLen < minLen && baseText.at(prefixLen) == finalText.at(prefixLen))
+            ++prefixLen;
+        const int maxSuffix = minLen - prefixLen;
+        int suffixLen = 0;
+        while (suffixLen < maxSuffix
+               && baseText.at(baseLen - 1 - suffixLen) == finalText.at(finalLen - 1 - suffixLen)) {
+            ++suffixLen;
+        }
+        replaceRange(prefixLen, baseLen - suffixLen,
+                     finalText.mid(prefixLen, finalLen - prefixLen - suffixLen));
+    }
+    m_coalescing = false;
 }
 
 void VimMode::clearPending() {
@@ -218,13 +310,9 @@ int VimMode::clampNormalPosition(int position) const {
         return clamped;
     const int blockStart = block.position();
     const QString bText = block.text();
-    const int blockLen = static_cast<int>(bText.size());
-    if (blockLen == 0)
+    if (bText.isEmpty())
         return blockStart;
-    int pos = qBound(blockStart, clamped, blockStart + blockLen - 1);
-    if (pos > blockStart && bText.at(pos - blockStart).isLowSurrogate())
-        --pos;
-    return pos;
+    return blockStart + snapToGraphemeBoundary(bText, clamped - blockStart);
 }
 
 int VimMode::moveLeft(int pos, int count) {
@@ -272,17 +360,7 @@ int VimMode::moveVertical(int pos, int delta) {
     if (!block.isValid())
         return pos;
 
-    auto ensureLayout = [this](const QTextBlock &b) -> QTextLayout * {
-        QTextLayout *layout = b.layout();
-        if (layout && layout->lineCount() == 0 && m_document->textWidth() > 0) {
-            if (auto *docLayout = m_document->documentLayout())
-                docLayout->blockBoundingRect(b);
-            layout = b.layout();
-        }
-        return layout;
-    };
-
-    QTextLayout *layout = ensureLayout(block);
+    QTextLayout *layout = ensureBlockLayout(block);
     const int localPos = pos - block.position();
 
     if (layout && layout->lineCount() > 0) {
@@ -305,7 +383,7 @@ int VimMode::moveVertical(int pos, int delta) {
                     ++lineIdx;
                 } else if (block.next().isValid()) {
                     block = block.next();
-                    layout = ensureLayout(block);
+                    layout = ensureBlockLayout(block);
                     if (!layout || layout->lineCount() == 0)
                         break;
                     lineIdx = 0;
@@ -317,7 +395,7 @@ int VimMode::moveVertical(int pos, int delta) {
                     --lineIdx;
                 } else if (block.previous().isValid()) {
                     block = block.previous();
-                    layout = ensureLayout(block);
+                    layout = ensureBlockLayout(block);
                     if (!layout || layout->lineCount() == 0)
                         break;
                     lineIdx = layout->lineCount() - 1;
@@ -335,10 +413,9 @@ int VimMode::moveVertical(int pos, int delta) {
                 return block.position() + lineStart;
             int dstLocal = dstLine.xToCursor(m_preferredX, QTextLine::CursorBetweenCharacters);
             dstLocal = qBound(lineStart, dstLocal, lineStart + lineLen - 1);
-            const QString bText = block.text();
-            const int bLen = static_cast<int>(bText.size());
-            if (dstLocal > lineStart && dstLocal < bLen && bText.at(dstLocal).isLowSurrogate())
-                --dstLocal;
+            if (dstLocal > lineStart && !layout->isValidCursorPosition(dstLocal))
+                dstLocal = qMax(lineStart,
+                                layout->previousCursorPosition(dstLocal, QTextLayout::SkipCharacters));
             return block.position() + dstLocal;
         }
     }
@@ -356,13 +433,9 @@ int VimMode::moveVertical(int pos, int delta) {
         block = next;
     }
     const QString bText = block.text();
-    const int blockLen = static_cast<int>(bText.size());
-    if (blockLen == 0)
+    if (bText.isEmpty())
         return block.position();
-    int dstLocal = qBound(0, m_preferredCol, blockLen - 1);
-    if (dstLocal > 0 && bText.at(dstLocal).isLowSurrogate())
-        --dstLocal;
-    return block.position() + dstLocal;
+    return block.position() + snapToGraphemeBoundary(bText, m_preferredCol);
 }
 
 int VimMode::moveWordForward(const QString &text, int pos, int count, bool forOperator) const {
@@ -575,8 +648,10 @@ int VimMode::applyLinewiseOperator(QChar op, int firstBlockNum, int lastBlockNum
     }
 
     if (op == QLatin1Char('c')) {
+        const int baseUndoSteps = m_document->availableUndoSteps();
         replaceRange(rangeStart, rangeContentEnd, QString());
         setMode(Mode::Insert);
+        beginCoalescedInsert(baseUndoSteps);
         return rangeStart;
     }
 
@@ -612,9 +687,11 @@ int VimMode::applyCharwiseOperator(QChar op, int start, int end) {
     if (op == QLatin1Char('y'))
         return clampNormalPosition(from);
 
+    const int baseUndoSteps = m_document->availableUndoSteps();
     replaceRange(from, to, QString());
     if (op == QLatin1Char('c')) {
         setMode(Mode::Insert);
+        beginCoalescedInsert(baseUndoSteps);
         return from;
     }
     return clampNormalPosition(from);
@@ -698,9 +775,42 @@ int VimMode::deleteChars(int pos, int count) {
     return applyCharwiseOperator(QLatin1Char('d'), blockStart + localStart, blockStart + localEnd);
 }
 
-QVariantMap VimMode::visualResult() const {
-    if (!m_document)
+void VimMode::syncVisualSelection(int cursorPosition, int selectionStart, int selectionEnd) {
+    if (m_mode != Mode::Visual && m_mode != Mode::VisualLine)
+        return;
+
+    const int selLo = qMin(selectionStart, selectionEnd);
+    const int selHi = qMax(selectionStart, selectionEnd);
+    if (m_lastVisualSelStart >= 0 && m_lastVisualSelEnd >= 0
+        && selLo == m_lastVisualSelStart && selHi == m_lastVisualSelEnd) {
+        return;
+    }
+
+    const int len = docLength();
+    const int lo = qBound(0, selLo, len);
+    const int hi = qBound(lo, selHi, len);
+    if (lo == hi) {
+        m_visualAnchor = clampNormalPosition(cursorPosition);
+        m_visualCursor = m_visualAnchor;
+        return;
+    }
+
+    const QString docText = documentText();
+    if (cursorPosition == lo) {
+        m_visualCursor = lo;
+        m_visualAnchor = prevCharPos(docText, hi);
+    } else {
+        m_visualAnchor = lo;
+        m_visualCursor = prevCharPos(docText, hi);
+    }
+}
+
+QVariantMap VimMode::visualResult() {
+    if (!m_document) {
+        m_lastVisualSelStart = -1;
+        m_lastVisualSelEnd = -1;
         return makeResult(0);
+    }
     const int len = docLength();
     const int anchor = qBound(0, m_visualAnchor, len);
     const int cursor = qBound(0, m_visualCursor, len);
@@ -708,8 +818,11 @@ QVariantMap VimMode::visualResult() const {
     if (m_mode == Mode::VisualLine) {
         const QTextBlock anchorBlk = m_document->findBlock(anchor);
         const QTextBlock cursorBlk = m_document->findBlock(cursor);
-        if (!anchorBlk.isValid() || !cursorBlk.isValid())
+        if (!anchorBlk.isValid() || !cursorBlk.isValid()) {
+            m_lastVisualSelStart = -1;
+            m_lastVisualSelEnd = -1;
             return makeResult(0);
+        }
         const int firstNum = qMin(anchorBlk.blockNumber(), cursorBlk.blockNumber());
         const int lastNum = qMax(anchorBlk.blockNumber(), cursorBlk.blockNumber());
         const QTextBlock firstBlk = m_document->findBlockByNumber(firstNum);
@@ -718,20 +831,29 @@ QVariantMap VimMode::visualResult() const {
         const int selEnd = lastBlk.next().isValid()
             ? lastBlk.next().position()
             : lastBlk.position() + static_cast<int>(lastBlk.text().size());
+        m_lastVisualSelStart = selStart;
+        m_lastVisualSelEnd = selEnd;
         if (cursorBlk.blockNumber() >= anchorBlk.blockNumber())
             return makeSelectionResult(selStart, selEnd);
         return makeSelectionResult(selEnd, selStart);
     }
 
-    if (len == 0)
+    if (len == 0) {
+        m_lastVisualSelStart = -1;
+        m_lastVisualSelEnd = -1;
         return makeResult(0);
+    }
 
     const QString text = documentText();
     if (cursor >= anchor) {
         const int selEnd = qMin(len, nextCharPos(text, cursor));
+        m_lastVisualSelStart = anchor;
+        m_lastVisualSelEnd = selEnd;
         return makeSelectionResult(anchor, selEnd);
     }
     const int selEnd = qMin(len, nextCharPos(text, anchor));
+    m_lastVisualSelStart = cursor;
+    m_lastVisualSelEnd = selEnd;
     return makeSelectionResult(selEnd, cursor);
 }
 
@@ -789,6 +911,55 @@ QVariantMap VimMode::handleOperatorMotion(QChar op, const QString &cmd, int pos,
         if (target == pos)
             return makeResult(clampNormalPosition(pos));
         const QTextBlock endBlk = m_document->findBlock(target);
+        if (!endBlk.isValid())
+            return makeResult(clampNormalPosition(pos));
+
+        QTextLayout *startLayout = ensureBlockLayout(startBlk);
+        QTextLayout *endLayout = (endBlk == startBlk) ? startLayout : ensureBlockLayout(endBlk);
+
+        const QTextBlock &topBlk = pos <= target ? startBlk : endBlk;
+        const int topPos = pos <= target ? pos : target;
+        QTextLayout *topLayout = pos <= target ? startLayout : endLayout;
+
+        const QTextBlock &botBlk = pos <= target ? endBlk : startBlk;
+        const int botPos = pos <= target ? target : pos;
+        QTextLayout *botLayout = pos <= target ? endLayout : startLayout;
+
+        const bool topWrapped = topLayout && topLayout->lineCount() > 1;
+        const bool botWrapped = botLayout && botLayout->lineCount() > 1;
+
+        if (topWrapped || botWrapped) {
+            int topLineIdx = 0;
+            if (topWrapped) {
+                QTextLine topLine = topLayout->lineForTextPosition(topPos - topBlk.position());
+                if (!topLine.isValid())
+                    topLine = topLayout->lineAt(0);
+                topLineIdx = topLine.lineNumber();
+            }
+
+            int botLineIdx = 0;
+            if (botWrapped) {
+                QTextLine botLine = botLayout->lineForTextPosition(botPos - botBlk.position());
+                if (!botLine.isValid())
+                    botLine = botLayout->lineAt(botLayout->lineCount() - 1);
+                botLineIdx = botLine.lineNumber();
+            }
+
+            const bool coversTop = !topWrapped || topLineIdx == 0;
+            const bool coversBot = !botWrapped || botLineIdx == botLayout->lineCount() - 1;
+            if (!coversTop || !coversBot) {
+                const int rangeStart = topWrapped
+                    ? topBlk.position() + topLayout->lineAt(topLineIdx).textStart()
+                    : topBlk.position();
+                int rangeEnd = botBlk.position() + static_cast<int>(botBlk.text().size());
+                if (botWrapped) {
+                    const QTextLine botLine = botLayout->lineAt(botLineIdx);
+                    rangeEnd = botBlk.position() + botLine.textStart() + botLine.textLength();
+                }
+                return makeResult(applyCharwiseOperator(op, rangeStart, rangeEnd));
+            }
+        }
+
         return makeResult(applyLinewiseOperator(op, startBlk.blockNumber(), endBlk.blockNumber(), pos));
     }
     if (cmd == QLatin1String("gg")) {
@@ -943,7 +1114,7 @@ QVariantMap VimMode::handleVisualKey(const QString &cmd, int count, bool hasCoun
 }
 
 QVariantMap VimMode::handleKey(int key, int modifiersInt, const QString &text,
-                               int cursorPosition, int /*selectionStart*/, int /*selectionEnd*/) {
+                               int cursorPosition, int selectionStart, int selectionEnd) {
     if (!m_enabled || !m_document)
         return makeUnhandled();
 
@@ -963,6 +1134,7 @@ QVariantMap VimMode::handleKey(int key, int modifiersInt, const QString &text,
     if (m_mode == Mode::Insert) {
         if (!isEscape)
             return makeUnhandled();
+        finishCoalescedInsert();
         clearPending();
         resetPreferredColumn();
         setMode(Mode::Normal);
@@ -979,6 +1151,7 @@ QVariantMap VimMode::handleKey(int key, int modifiersInt, const QString &text,
         clearPending();
         resetPreferredColumn();
         if (m_mode == Mode::Visual || m_mode == Mode::VisualLine) {
+            syncVisualSelection(cursorPosition, selectionStart, selectionEnd);
             const int target = clampNormalPosition(m_visualCursor);
             setMode(Mode::Normal);
             return makeResult(target);
@@ -1020,6 +1193,8 @@ QVariantMap VimMode::handleKey(int key, int modifiersInt, const QString &text,
             return makeUnhandled();
         break;
     }
+
+    syncVisualSelection(cursorPosition, selectionStart, selectionEnd);
 
     const int pos = clampNormalPosition(cursorPosition);
     const QString cmd = commandCharForKey(key, modifiers, text);
@@ -1156,16 +1331,20 @@ QVariantMap VimMode::handleKey(int key, int modifiersInt, const QString &text,
     }
     if (cmd == QLatin1String("o")) {
         resetPreferredColumn();
+        const int baseUndoSteps = m_document->availableUndoSteps();
         const int lineEnd = moveLineEnd(pos, 1, true);
         replaceRange(lineEnd, lineEnd, QStringLiteral("\n"));
         setMode(Mode::Insert);
+        beginCoalescedInsert(baseUndoSteps);
         return makeResult(lineEnd + 1);
     }
     if (cmd == QLatin1String("O")) {
         resetPreferredColumn();
+        const int baseUndoSteps = m_document->availableUndoSteps();
         const int lineStart = moveLineStart(pos);
         replaceRange(lineStart, lineStart, QStringLiteral("\n"));
         setMode(Mode::Insert);
+        beginCoalescedInsert(baseUndoSteps);
         return makeResult(lineStart);
     }
 
