@@ -5333,6 +5333,114 @@ private slots:
         QCOMPARE(QGuiApplication::clipboard()->text(), QStringLiteral("say"));
     }
 
+    void vimWordMotionsWithCombiningMarks() {
+        QTextDocument doc;
+        VimMode vim;
+        vim.setDocument(&doc);
+        vim.setEnabled(true);
+
+        int pos = 0;
+        const auto press = [&](int key, const QString &text, Qt::KeyboardModifiers mods = Qt::NoModifier) -> QVariantMap {
+            const QVariantMap res = vim.handleKey(key, static_cast<int>(mods), text, pos, pos, pos);
+            if (!res.value(QStringLiteral("handled")).toBool())
+                qFatal("Expected VimMode::handleKey to handle key %d (%s)", key, qPrintable(text));
+            pos = res.value(QStringLiteral("cursorPosition")).toInt();
+            return res;
+        };
+
+        // Decomposed combining mark in "e\u0301lan time": w/e/b/cw keep e+\u0301 grouped.
+        doc.setPlainText(QStringLiteral("e\u0301lan time"));
+        pos = 0;
+        press(Qt::Key_W, QStringLiteral("w"));
+        QCOMPARE(pos, 6);
+        press(Qt::Key_B, QStringLiteral("b"));
+        QCOMPARE(pos, 0);
+        press(Qt::Key_E, QStringLiteral("e"));
+        QCOMPARE(pos, 4);
+        press(Qt::Key_E, QStringLiteral("e"));
+        QCOMPARE(pos, 9);
+
+        pos = 0;
+        press(Qt::Key_C, QStringLiteral("c"));
+        press(Qt::Key_W, QStringLiteral("w"));
+        QCOMPARE(vim.mode(), VimMode::Mode::Insert);
+        QCOMPARE(doc.toPlainText(), QStringLiteral(" time"));
+        QCOMPARE(QGuiApplication::clipboard()->text(), QStringLiteral("e\u0301lan"));
+        {
+            QTextCursor c(&doc);
+            c.setPosition(pos);
+            c.insertText(QStringLiteral("new"));
+            pos = c.position();
+        }
+        press(Qt::Key_Escape, QString());
+        QCOMPARE(doc.toPlainText(), QStringLiteral("new time"));
+
+        // Single-grapheme word with combining mark ("e\u0301 time").
+        doc.setPlainText(QStringLiteral("e\u0301 time"));
+        pos = 0;
+        press(Qt::Key_W, QStringLiteral("w"));
+        QCOMPARE(pos, 3);
+        press(Qt::Key_B, QStringLiteral("b"));
+        QCOMPARE(pos, 0);
+        press(Qt::Key_E, QStringLiteral("e"));
+        QCOMPARE(pos, 6);
+        pos = 0;
+        press(Qt::Key_C, QStringLiteral("c"));
+        press(Qt::Key_W, QStringLiteral("w"));
+        QCOMPARE(doc.toPlainText(), QStringLiteral(" time"));
+        QCOMPARE(QGuiApplication::clipboard()->text(), QStringLiteral("e\u0301"));
+        press(Qt::Key_Escape, QString());
+    }
+
+    void vimCoalescedNoOpChangeClearsRedo() {
+        QTextDocument doc;
+        doc.setPlainText(QStringLiteral("hello"));
+        {
+            QTextCursor c(&doc);
+            c.movePosition(QTextCursor::End);
+            c.insertText(QStringLiteral(" world"));
+        }
+        QCOMPARE(doc.toPlainText(), QStringLiteral("hello world"));
+        QVERIFY(doc.isUndoAvailable());
+
+        VimMode vim;
+        vim.setDocument(&doc);
+        vim.setEnabled(true);
+
+        int pos = 0;
+        const auto press = [&](int key, const QString &text, Qt::KeyboardModifiers mods = Qt::NoModifier) -> QVariantMap {
+            const QVariantMap res = vim.handleKey(key, static_cast<int>(mods), text, pos, pos, pos);
+            if (!res.value(QStringLiteral("handled")).toBool())
+                qFatal("Expected VimMode::handleKey to handle key %d (%s)", key, qPrintable(text));
+            pos = res.value(QStringLiteral("cursorPosition")).toInt();
+            return res;
+        };
+
+        // cw at 0, retype identical "hello", Escape: stale intermediate deletion must not stay on redo stack.
+        press(Qt::Key_C, QStringLiteral("c"));
+        press(Qt::Key_W, QStringLiteral("w"));
+        QCOMPARE(vim.mode(), VimMode::Mode::Insert);
+        {
+            QTextCursor c(&doc);
+            c.setPosition(pos);
+            c.insertText(QStringLiteral("hello"));
+            pos = c.position();
+        }
+        press(Qt::Key_Escape, QString());
+        QCOMPARE(vim.mode(), VimMode::Mode::Normal);
+        QCOMPARE(doc.toPlainText(), QStringLiteral("hello world"));
+        QVERIFY(!doc.isRedoAvailable());
+
+        press(Qt::Key_R, QString(), Qt::ControlModifier);
+        QCOMPARE(doc.toPlainText(), QStringLiteral("hello world"));
+        doc.redo();
+        QCOMPARE(doc.toPlainText(), QStringLiteral("hello world"));
+
+        // Earlier undo history remains intact.
+        press(Qt::Key_U, QStringLiteral("u"));
+        QCOMPARE(doc.toPlainText(), QStringLiteral("hello"));
+    }
+
 private:
     // The character formats the highlighter gives a single line of text.
     static QList<QTextCharFormat> highlightedFormats(const QString &text, int caret = -1) {

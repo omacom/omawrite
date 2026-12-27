@@ -284,6 +284,8 @@ void VimMode::finishCoalescedInsert() {
         }
         replaceRange(prefixLen, baseLen - suffixLen,
                      finalText.mid(prefixLen, finalLen - prefixLen - suffixLen));
+    } else {
+        m_document->clearUndoRedoStacks(QTextDocument::RedoStack);
     }
     m_coalescing = false;
 }
@@ -446,13 +448,21 @@ int VimMode::moveWordForward(const QString &text, int pos, int count, bool forOp
         const int stepStart = pos;
         const CharClass cls = classifyChar(text.at(pos));
         if (cls == CharClass::Word || cls == CharClass::Punct) {
-            while (pos < len && classifyChar(text.at(pos)) == cls)
-                ++pos;
+            while (pos < len && classifyChar(text.at(pos)) == cls) {
+                const int next = nextCharPos(text, pos);
+                if (next <= pos)
+                    break;
+                pos = next;
+            }
         }
         if (lastOperatorStep) {
             // Do not cross onto the next line on the final step of dw/yw.
-            while (pos < len && text.at(pos) != QLatin1Char('\n') && text.at(pos).isSpace())
-                ++pos;
+            while (pos < len && text.at(pos) != QLatin1Char('\n') && text.at(pos).isSpace()) {
+                const int next = nextCharPos(text, pos);
+                if (next <= pos)
+                    break;
+                pos = next;
+            }
             if (pos > stepStart || (pos < len && text.at(pos) == QLatin1Char('\n')))
                 break;
         }
@@ -464,7 +474,10 @@ int VimMode::moveWordForward(const QString &text, int pos, int count, bool forOp
                 continue;
             }
             if (text.at(pos).isSpace()) {
-                ++pos;
+                const int next = nextCharPos(text, pos);
+                if (next <= pos)
+                    break;
+                pos = next;
                 continue;
             }
             break;
@@ -477,16 +490,22 @@ int VimMode::moveWordBackward(const QString &text, int pos, int count) const {
     const int len = static_cast<int>(text.size());
     pos = qBound(0, pos, len);
     for (int step = 0; step < count && pos > 0; ++step) {
-        --pos;
+        pos = prevCharPos(text, pos);
         while (pos > 0) {
             if (text.at(pos) == QLatin1Char('\n')) {
                 if (text.at(pos - 1) == QLatin1Char('\n'))
                     break;
-                --pos;
+                const int prev = prevCharPos(text, pos);
+                if (prev >= pos)
+                    break;
+                pos = prev;
                 continue;
             }
             if (text.at(pos).isSpace()) {
-                --pos;
+                const int prev = prevCharPos(text, pos);
+                if (prev >= pos)
+                    break;
+                pos = prev;
                 continue;
             }
             break;
@@ -494,8 +513,12 @@ int VimMode::moveWordBackward(const QString &text, int pos, int count) const {
         if (text.at(pos) == QLatin1Char('\n') || text.at(pos).isSpace())
             continue;
         const CharClass cls = classifyChar(text.at(pos));
-        while (pos > 0 && classifyChar(text.at(pos - 1)) == cls)
-            --pos;
+        while (pos > 0) {
+            const int prev = prevCharPos(text, pos);
+            if (prev >= pos || classifyChar(text.at(prev)) != cls)
+                break;
+            pos = prev;
+        }
     }
     return pos;
 }
@@ -505,18 +528,26 @@ int VimMode::moveWordEnd(const QString &text, int pos, int count) const {
     if (len == 0)
         return 0;
     pos = qBound(0, pos, len - 1);
-    for (int step = 0; step < count && pos + 1 < len; ++step) {
+    for (int step = 0; step < count && pos < len; ++step) {
         const int saved = pos;
-        ++pos;
-        while (pos < len && text.at(pos).isSpace())
-            ++pos;
+        pos = nextCharPos(text, pos);
+        while (pos < len && text.at(pos).isSpace()) {
+            const int next = nextCharPos(text, pos);
+            if (next <= pos)
+                break;
+            pos = next;
+        }
         if (pos >= len) {
             pos = saved;
             break;
         }
         const CharClass cls = classifyChar(text.at(pos));
-        while (pos + 1 < len && classifyChar(text.at(pos + 1)) == cls)
-            ++pos;
+        for (;;) {
+            const int next = nextCharPos(text, pos);
+            if (next <= pos || next >= len || classifyChar(text.at(next)) != cls)
+                break;
+            pos = next;
+        }
     }
     return pos;
 }
@@ -537,16 +568,23 @@ int VimMode::moveChangeWordEnd(const QString &text, int pos, int count) const {
     const CharClass cls = classifyChar(text.at(cur));
     if (cls == CharClass::Word || cls == CharClass::Punct) {
         int end = cur;
-        while (end + 1 < len && text.at(end + 1) != QLatin1Char('\n')
-               && classifyChar(text.at(end + 1)) == cls) {
-            ++end;
+        while (end < len && text.at(end) != QLatin1Char('\n')
+               && classifyChar(text.at(end)) == cls) {
+            const int next = nextCharPos(text, end);
+            if (next <= end)
+                break;
+            end = next;
         }
-        return end + 1;
+        return end;
     }
     if (cls == CharClass::Space) {
         int end = cur;
-        while (end < len && text.at(end) != QLatin1Char('\n') && text.at(end).isSpace())
-            ++end;
+        while (end < len && text.at(end) != QLatin1Char('\n') && text.at(end).isSpace()) {
+            const int next = nextCharPos(text, end);
+            if (next <= end)
+                break;
+            end = next;
+        }
         return end;
     }
     return cur;
