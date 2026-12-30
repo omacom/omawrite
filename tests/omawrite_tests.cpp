@@ -594,18 +594,11 @@ private slots:
         QVERIFY(quickDocument);
         const QString text = QStringLiteral("1. Question\n    > A **bold** answer.");
         QVERIFY(editor->setProperty("text", text));
-        const QTextBlock block = quickDocument->textDocument()->lastBlock();
-        const auto formatAt = [&block](int index) {
-            for (const auto &range : block.layout()->formats()) {
-                if (index >= range.start && index < range.start + range.length)
-                    return range.format;
-            }
-            return QTextCharFormat();
-        };
-        const QString quote = block.text();
-        const auto prefix = formatAt(quote.indexOf(QLatin1Char('>')));
-        const auto prose = formatAt(quote.indexOf(QLatin1Char('A')));
-        const auto bold = formatAt(quote.indexOf(QStringLiteral("bold")));
+        const auto quote = blockFormats(quickDocument->textDocument()->lastBlock());
+        QVERIFY(quote.size() > 10);
+        const auto &prefix = quote.at(4);
+        const auto &prose = quote.at(6);
+        const auto &bold = quote.at(10);
         QCOMPARE(prefix.foreground().color(), marker);
         QVERIFY(!prefix.fontItalic());
         QCOMPARE(prose.foreground().color(), foreground);
@@ -952,12 +945,7 @@ private slots:
             MarkdownHighlighter highlighter(&document);
             highlighter.setTheme(true, "#101010", "#eeeeee", "#5584aa", "#23372b");
             highlighter.setSearch(query, 0);
-            QList<QTextCharFormat> formats(text.length());
-            for (const auto &range : document.firstBlock().layout()->formats()) {
-                for (int i = range.start; i < range.start + range.length; ++i)
-                    formats[i] = range.format;
-            }
-            return formats;
+            return blockFormats(document.firstBlock());
         };
 
         // Starting a match on a hidden marker must not make the matched word
@@ -4616,8 +4604,12 @@ private:
         highlighter.rehighlight();
         if (caret >= 0)
             highlighter.setCaret(caret);
-        QList<QTextCharFormat> formats(text.length());
-        for (const auto &range : document.firstBlock().layout()->formats()) {
+        return blockFormats(document.firstBlock());
+    }
+
+    static QList<QTextCharFormat> blockFormats(const QTextBlock &block) {
+        QList<QTextCharFormat> formats(block.text().size());
+        for (const auto &range : block.layout()->formats()) {
             for (int i = range.start; i < range.start + range.length; ++i)
                 formats[i] = range.format;
         }
