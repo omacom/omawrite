@@ -1398,6 +1398,7 @@ int Backend::countWords(const QString &text) {
 
 QString Backend::suggestedFileName(const QString &text) {
     QString name = text.section(QLatin1Char('\n'), 0, 0).trimmed();
+    name.remove(QRegularExpression(QStringLiteral("^#{1,6}(\\s+|$)")));
     name.replace(QRegularExpression(QStringLiteral("[/\\x00-\\x1f\\x7f]")),
                  QStringLiteral("-"));
     name = name.left(120).trimmed();

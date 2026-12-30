@@ -439,6 +439,11 @@ private slots:
         QCOMPARE(Backend::suggestedFileName(QStringLiteral("My first draft\nBody")),
                  QStringLiteral("My first draft.md"));
         QCOMPARE(Backend::suggestedFileName(QStringLiteral("A/B")), QStringLiteral("A-B.md"));
+        QCOMPARE(Backend::suggestedFileName(QStringLiteral("## Meeting notes")),
+                 QStringLiteral("Meeting notes.md"));
+        QCOMPARE(Backend::suggestedFileName(QStringLiteral("#hashtag")),
+                 QStringLiteral("#hashtag.md"));
+        QCOMPARE(Backend::suggestedFileName(QStringLiteral("## ")), QStringLiteral("Untitled.md"));
         QCOMPARE(Backend::suggestedFileName(QString()), QStringLiteral("Untitled.md"));
         QCOMPARE(Backend::suggestedFileName(QStringLiteral("Already.md")),
                  QStringLiteral("Already.md"));
