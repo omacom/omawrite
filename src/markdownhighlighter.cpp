@@ -180,7 +180,6 @@ void MarkdownHighlighter::rebuildFormats() {
         : (m_darkMode ? QColor(QStringLiteral("#eeeeee")) : QColor(QStringLiteral("#222324")));
     const QColor link = !m_customAccent.isEmpty() ? QColor(m_customAccent)
         : (m_darkMode ? QColor(QStringLiteral("#5584aa")) : QColor(QStringLiteral("#2077b2")));
-    const QColor quote = marker;
 
     m_markerFormat = QTextCharFormat();
     m_markerFormat.setForeground(marker);
@@ -220,7 +219,7 @@ void MarkdownHighlighter::rebuildFormats() {
     m_fenceFormat.setForeground(marker);
 
     m_quoteFormat = QTextCharFormat();
-    m_quoteFormat.setForeground(quote);
+    m_quoteFormat.setForeground(text);
     m_quoteFormat.setFontItalic(true);
 
     m_linkFormat = QTextCharFormat();

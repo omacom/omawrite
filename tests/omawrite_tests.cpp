@@ -551,6 +551,64 @@ private slots:
         QCOMPARE(editor->property("text").toString(), QStringLiteral("hello world"));
     }
 
+    void usesEditorForegroundForQuoteProse_data() {
+        QTest::addColumn<QByteArray>("palette");
+        QTest::addColumn<QColor>("background");
+        QTest::addColumn<QColor>("foreground");
+        QTest::addColumn<QColor>("marker");
+
+        QTest::newRow("kanagawa") << QByteArray("mode = \"dark\"\n"
+                                               "background = \"#1f1f28\"\n"
+                                               "foreground = \"#dcd7ba\"\n")
+                                 << QColor("#1f1f28") << QColor("#dcd7ba") << QColor("#4f525a");
+        QTest::newRow("rose-pine") << QByteArray("mode = \"light\"\n"
+                                                "background = \"#faf4ed\"\n"
+                                                "foreground = \"#575279\"\n")
+                                  << QColor("#faf4ed") << QColor("#575279") << QColor("#aeb1b5");
+    }
+
+    void usesEditorForegroundForQuoteProse() {
+        QFETCH(QByteArray, palette);
+        QFETCH(QColor, background);
+        QFETCH(QColor, foreground);
+        QFETCH(QColor, marker);
+        ScopedTheme theme(palette);
+        QVERIFY(theme.ok);
+
+        Backend backend;
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty(QStringLiteral("backend"), &backend);
+        QQmlComponent component(&engine, QUrl::fromLocalFile(QFINDTESTDATA("../src/Main.qml")));
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        QScopedPointer<QObject> object(component.create());
+        auto *window = qobject_cast<QQuickWindow *>(object.data());
+        QVERIFY(window);
+        window->show();
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        QObject *editor = window->findChild<QObject *>(QStringLiteral("sourceEditor"));
+        QVERIFY(editor);
+        QCOMPARE(window->color(), background);
+        QCOMPARE(editor->property("color").value<QColor>(), foreground);
+
+        auto *quickDocument = qobject_cast<QQuickTextDocument *>(
+            editor->property("textDocument").value<QObject *>());
+        QVERIFY(quickDocument);
+        const QString text = QStringLiteral("1. Question\n    > A **bold** answer.");
+        QVERIFY(editor->setProperty("text", text));
+        const auto quote = blockFormats(quickDocument->textDocument()->lastBlock());
+        QVERIFY(quote.size() > 10);
+        const auto &prefix = quote.at(4);
+        const auto &prose = quote.at(6);
+        const auto &bold = quote.at(10);
+        QCOMPARE(prefix.foreground().color(), marker);
+        QVERIFY(!prefix.fontItalic());
+        QCOMPARE(prose.foreground().color(), foreground);
+        QVERIFY(prose.fontItalic());
+        QCOMPARE(bold.foreground().color(), foreground);
+        QVERIFY(bold.fontItalic());
+        QCOMPARE(bold.fontWeight(), QFont::Bold);
+    }
+
     void keepsLineHeightAcrossUndoAndPaste() {
         const QString mainQmlPath = QFINDTESTDATA("../src/Main.qml");
         QVERIFY(!mainQmlPath.isEmpty());
@@ -888,12 +946,7 @@ private slots:
             MarkdownHighlighter highlighter(&document);
             highlighter.setTheme(true, "#101010", "#eeeeee", "#5584aa", "#23372b");
             highlighter.setSearch(query, 0);
-            QList<QTextCharFormat> formats(text.length());
-            for (const auto &range : document.firstBlock().layout()->formats()) {
-                for (int i = range.start; i < range.start + range.length; ++i)
-                    formats[i] = range.format;
-            }
-            return formats;
+            return blockFormats(document.firstBlock());
         };
 
         // Starting a match on a hidden marker must not make the matched word
@@ -4596,8 +4649,12 @@ private:
         highlighter.rehighlight();
         if (caret >= 0)
             highlighter.setCaret(caret);
-        QList<QTextCharFormat> formats(text.length());
-        for (const auto &range : document.firstBlock().layout()->formats()) {
+        return blockFormats(document.firstBlock());
+    }
+
+    static QList<QTextCharFormat> blockFormats(const QTextBlock &block) {
+        QList<QTextCharFormat> formats(block.text().size());
+        for (const auto &range : block.layout()->formats()) {
             for (int i = range.start; i < range.start + range.length; ++i)
                 formats[i] = range.format;
         }
