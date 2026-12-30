@@ -3583,22 +3583,31 @@ private slots:
         QCOMPARE(Backend().textScale(), 1.0);
     }
 
-    void appliesConfiguredMouseWheelMultiplier() {
-        const QString key = QStringLiteral("scroll/mouseWheelMultiplier");
+    void appliesConfiguredScrollMultipliers() {
+        const QString wheelKey = QStringLiteral("scroll/mouseWheelMultiplier");
+        const QString touchpadKey = QStringLiteral("scroll/touchpadMultiplier");
         QSettings settings;
-        const auto cleanup = qScopeGuard([&] { settings.remove(key); });
+        const auto cleanup = qScopeGuard([&] {
+            settings.remove(wheelKey);
+            settings.remove(touchpadKey);
+        });
 
         QCOMPARE(Backend().mouseWheelMultiplier(), 1.0);
+        QCOMPARE(Backend().touchpadMultiplier(), 1.0);
         for (const QString &invalid : {QStringLiteral("invalid"), QStringLiteral("0"),
                                        QStringLiteral("-1"), QStringLiteral("inf"),
                                        QStringLiteral("nan")}) {
-            settings.setValue(key, invalid);
+            settings.setValue(wheelKey, invalid);
+            settings.setValue(touchpadKey, invalid);
             QCOMPARE(Backend().mouseWheelMultiplier(), 1.0);
+            QCOMPARE(Backend().touchpadMultiplier(), 1.0);
         }
 
-        settings.setValue(key, 2.5);
+        settings.setValue(wheelKey, 2.5);
+        settings.setValue(touchpadKey, 0.4);
         Backend backend;
         QCOMPARE(backend.mouseWheelMultiplier(), 2.5);
+        QCOMPARE(backend.touchpadMultiplier(), 0.4);
         QQmlEngine engine;
         engine.rootContext()->setContextProperty(QStringLiteral("backend"), &backend);
         QQmlComponent component(&engine, QUrl::fromLocalFile(QFINDTESTDATA("../src/Main.qml")));
@@ -3631,8 +3640,16 @@ private slots:
         sendScroll(Qt::NoScrollPhase, -60, 0);
         QTRY_COMPARE(scroll->property("contentY").toDouble(), 600.0);
 
-        sendScroll(Qt::ScrollUpdate, -120, -15);
-        QCOMPARE(scroll->property("contentY").toDouble(), 615.0);
+        sendScroll(Qt::ScrollUpdate, -180, -15);
+        QCOMPARE(scroll->property("contentY").toDouble(), 606.0);
+
+        // Slow movement adds up both ways instead of rounding away.
+        for (int i = 0; i < 10; ++i)
+            sendScroll(Qt::ScrollUpdate, -12, -1);
+        QCOMPARE(scroll->property("contentY").toDouble(), 610.0);
+        for (int i = 0; i < 10; ++i)
+            sendScroll(Qt::ScrollUpdate, 12, 1);
+        QCOMPARE(scroll->property("contentY").toDouble(), 606.0);
     }
 
     void banksTouchpadScrollBeforeChangingTextSize() {

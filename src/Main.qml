@@ -577,7 +577,7 @@ ApplicationWindow {
 
                     scrollLinger.restart();
                     if (wheel.pixelDelta.y !== 0)
-                        editorFlick.scrollTo(editorFlick.clampContentY(editorFlick.contentY - wheel.pixelDelta.y));
+                        editorFlick.scrollByTouchpad(wheel.pixelDelta.y);
                     else
                         editorFlick.scrollByWheel(wheel);
                     wheel.accepted = true;
@@ -610,6 +610,18 @@ ApplicationWindow {
                     backend.decreaseTextSize();
                     zoomNotches += 1;
                 }
+            }
+
+            // Where the fingers have scrolled to before rounding to device
+            // pixels, so a small multiplier adds up instead of rounding away.
+            property real touchpadY: 0
+
+            function scrollByTouchpad(pixels) {
+                if (snapToPixel(touchpadY) !== contentY)
+                    touchpadY = contentY;
+                var target = clampContentY(touchpadY - pixels * backend.touchpadMultiplier);
+                scrollTo(target);
+                touchpadY = target;
             }
 
             function scrollByWheel(wheel) {

@@ -52,18 +52,20 @@ Omawrite at the size it is designed around; larger and smaller sizes scale from 
 
 Omawrite speaks the language picked under Omarchy's Setup > Language and switches with it, without a restart. Right-to-left languages mirror the window. The translations live in `src/i18n/`, one JSON file per language keyed by the English text, and `src/i18n/en.json` lists every string to translate.
 
-### Mouse-wheel scrolling
+### Scroll speed
 
 Add this to `~/.config/Omacom/omawrite.conf` and reopen Omawrite.
 
 ```ini
 [scroll]
 mouseWheelMultiplier=2.0
+touchpadMultiplier=2.0
 ```
 
-The multiplier scales the distance per wheel notch. It defaults to `1.0`
-and accepts positive finite numbers. Touchpad scrolling and Ctrl+wheel
-zoom retain their usual behavior.
+`mouseWheelMultiplier` scales the distance per wheel notch, and
+`touchpadMultiplier` how far the text moves with your fingers. Both default to
+`1.0` and accept positive finite numbers. Ctrl+wheel zoom keeps its usual
+behavior.
 
 ## Requirements
 
