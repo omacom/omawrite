@@ -2365,6 +2365,73 @@ private slots:
         QCOMPARE(editor->property("cursorPosition").toInt(), 1);
     }
 
+    void arrowKeysFollowRightToLeftText() {
+        const QString mainQmlPath = QFINDTESTDATA("../src/Main.qml");
+        QVERIFY(!mainQmlPath.isEmpty());
+
+        Backend backend;
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty(QStringLiteral("backend"), &backend);
+        QQmlComponent component(&engine, QUrl::fromLocalFile(mainQmlPath));
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        QScopedPointer<QObject> object(component.create());
+        auto *window = qobject_cast<QQuickWindow *>(object.data());
+        QVERIFY(window);
+        window->show();
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        QObject *editor = window->findChild<QObject *>(QStringLiteral("sourceEditor"));
+        QVERIFY(editor);
+        QMetaObject::invokeMethod(editor, "forceActiveFocus");
+
+        const auto load = [&](const QString &text, int position) {
+            editor->setProperty("text", text);
+            editor->setProperty("cursorPosition", position);
+        };
+        const auto press = [&](Qt::Key key, Qt::KeyboardModifiers modifiers = Qt::NoModifier) {
+            QTest::keyClick(window, key, modifiers);
+            return editor->property("cursorPosition").toInt();
+        };
+        const auto caretX = [&] {
+            return editor->property("cursorRectangle").toRectF().x();
+        };
+
+        // Right moves the caret to the right on screen and Left to the left.
+        for (const QString &text : {QStringLiteral("שלום עולם"), QStringLiteral("مرحبا بالعالم")}) {
+            load(text, 2);
+            const qreal start = caretX();
+            QCOMPARE(press(Qt::Key_Right), 1);
+            QVERIFY(caretX() > start);
+            QCOMPARE(press(Qt::Key_Left), 2);
+            QCOMPARE(press(Qt::Key_Left), 3);
+            QVERIFY(caretX() < start);
+        }
+
+        // With text selected, the caret lands on the end the key points to.
+        load(QStringLiteral("שלום"), 0);
+        QMetaObject::invokeMethod(editor, "select", Q_ARG(int, 1), Q_ARG(int, 3));
+        QCOMPARE(press(Qt::Key_Right), 1);
+        QMetaObject::invokeMethod(editor, "select", Q_ARG(int, 1), Q_ARG(int, 3));
+        QCOMPARE(press(Qt::Key_Left), 3);
+
+        // Held down, each key runs through the whole document, one that mixes
+        // directions too, and every step is the one it takes with Shift.
+        for (const QString &text : {QStringLiteral("# שלום\n\nעולם\n\nabc"), QStringLiteral("# Title\n\n- שלום: hello\n\nעולם"),
+                                    QStringLiteral("one\n\ntwo"), QStringLiteral("1\n\n2"), QString()}) {
+            const int end = int(text.size());
+            for (Qt::Key key : {Qt::Key_Left, Qt::Key_Right}) {
+                const bool forward = (key == Qt::Key_Left) == text.isRightToLeft();
+                for (int step = 0; step <= end; ++step) {
+                    const int position = forward ? step : end - step;
+                    const int next = qBound(0, forward ? position + 1 : position - 1, end);
+                    load(text, position);
+                    QCOMPARE(press(key, Qt::ShiftModifier), next);
+                    load(text, position);
+                    QCOMPARE(press(key), next);
+                }
+            }
+        }
+    }
+
     void stepsOverWholeCharactersWhenTypingAndSaving() {
         const QString mainQmlPath = QFINDTESTDATA("../src/Main.qml");
         QVERIFY(!mainQmlPath.isEmpty());
