@@ -855,9 +855,26 @@ bool Backend::insideLinkDestination(int start, int end) const {
     if (!m_document)
         return false;
     const QTextBlock block = m_document->findBlock(start);
-    const auto markup = MarkdownHighlighter::inlineMarkup(block.text());
+    const QString line = block.text();
+    const int close = line.lastIndexOf(QLatin1String("]("), start - block.position());
+    if (close < 0)
+        return false;
+
+    // Ctrl+K can wrap a label that starts on an earlier line.
+    QTextBlock first = block;
+    QString label = line.left(close);
+    while (!label.contains(QLatin1Char('['))) {
+        first = first.previous();
+        if (!first.isValid() || first.text().isEmpty())
+            return false;
+        label = first.text();
+    }
+
+    QTextCursor cursor(first);
+    cursor.setPosition(block.position() + block.length() - 1, QTextCursor::KeepAnchor);
+    const auto markup = MarkdownHighlighter::inlineMarkup(cursor.selectedText());
     for (const auto &item : markup) {
-        const int from = block.position() + item.destination.start;
+        const int from = first.position() + item.destination.start;
         if (item.kind == MarkdownHighlighter::InlineKind::Link
                 && start >= from && end <= from + item.destination.length)
             return true;

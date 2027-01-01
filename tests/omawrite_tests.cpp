@@ -503,14 +503,21 @@ private slots:
 
         // An address makes way for the new one: the placeholder that Ctrl+K
         // leaves selected, any other link's, and one on its own.
-        QGuiApplication::clipboard()->setText(QStringLiteral("no address"));
-        editor->setProperty("text", report);
-        QMetaObject::invokeMethod(editor, "select", Q_ARG(int, 4), Q_ARG(int, 14));
-        QTest::keyClick(window, Qt::Key_K, Qt::ControlModifier);
-        QCOMPARE(editor->property("selectedText").toString(), QStringLiteral("https://"));
-        QGuiApplication::clipboard()->setText(url);
-        QTest::keyClick(window, Qt::Key_V, Qt::ControlModifier);
-        QCOMPARE(editor->property("text").toString(), linked);
+        for (const QString &label : {words, QStringLiteral("the ] report"), QStringLiteral("the\nreport")}) {
+            QGuiApplication::clipboard()->setText(QStringLiteral("no address"));
+            editor->setProperty("text", QStringLiteral("see %1 here").arg(label));
+            QMetaObject::invokeMethod(editor, "select", Q_ARG(int, 4), Q_ARG(int, 4 + int(label.size())));
+            QTest::keyClick(window, Qt::Key_K, Qt::ControlModifier);
+            QCOMPARE(editor->property("selectedText").toString(), QStringLiteral("https://"));
+            QGuiApplication::clipboard()->setText(url);
+            QTest::keyClick(window, Qt::Key_V, Qt::ControlModifier);
+            QString escaped = label;
+            escaped.replace(QStringLiteral("]"), QStringLiteral("\\]"));
+            const QString expected = QStringLiteral("see [%1](%2) here").arg(escaped, url);
+            QCOMPARE(editor->property("text").toString(), expected);
+            QCOMPARE(paste(url, QStringLiteral("see [%1](docs/page.md) here").arg(escaped),
+                           QStringLiteral("docs/page.md")), expected);
+        }
         for (const QString &old : {QStringLiteral("https://old.example/a"), QStringLiteral("docs/page.md")})
             QCOMPARE(paste(url, QStringLiteral("[old](%1) page").arg(old), old),
                      QStringLiteral("[old](https://example.com/My%20File.pdf) page"));
