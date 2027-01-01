@@ -900,6 +900,11 @@ ApplicationWindow {
                 }
 
                 function moveCursorVisibly(direction) {
+                    // Right-to-left text, which is aligned right, runs the
+                    // other way on screen.
+                    if (effectiveHorizontalAlignment === TextEdit.AlignRight)
+                        direction = -direction;
+
                     if (selectionStart !== selectionEnd) {
                         cursorPosition = direction > 0 ? selectionEnd : selectionStart;
                         return;
