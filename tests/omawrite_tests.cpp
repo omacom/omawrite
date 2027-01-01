@@ -2832,6 +2832,29 @@ private slots:
         returnKey();
         QCOMPARE(text(), QStringLiteral("- item\n\n"));
 
+        // At the start of an item's text Return opens an empty item above it,
+        // and the item keeps its marker.
+        load(QStringLiteral("- one\n- two"), 8);
+        returnKey();
+        QCOMPARE(text(), QStringLiteral("- one\n- \n- two"));
+        QCOMPARE(editor->property("cursorPosition").toInt(), 11);
+        load(QStringLiteral("1. one"), 3);
+        returnKey();
+        QCOMPARE(text(), QStringLiteral("1. \n2. one"));
+        load(QStringLiteral("> quote"), 2);
+        returnKey();
+        QCOMPARE(text(), QStringLiteral("> \n> quote"));
+
+        // A rule drawn with spaces is not an item to carry on.
+        for (const QString &rule : {QStringLiteral("* * *"), QStringLiteral("- - -")}) {
+            load(rule, 5);
+            returnKey();
+            QCOMPARE(text(), rule + QStringLiteral("\n\n"));
+        }
+        load(QStringLiteral("* * *a"), 5);
+        returnKey();
+        QCOMPARE(text(), QStringLiteral("* * *\n* a"));
+
         // Selecting an item's text right-to-left and pressing Return removes
         // the selection along with the now-empty marker.
         load(QStringLiteral("- item"), 6);

@@ -744,6 +744,11 @@ ApplicationWindow {
                     }
                 }
 
+                // "* * *" and "- - -" are rules, not list items.
+                function isRule(line) {
+                    return /^ {0,3}([-*])([ \t]*\1){2,}[ \t]*$/.test(line);
+                }
+
                 function smartReturn(softBreak) {
                     if (softBreak) {
                         replaceSelectionWith("\n");
@@ -759,9 +764,16 @@ ApplicationWindow {
                     }
                     // Raw, as its indentation is copied onto the next line.
                     var line = rawText().slice(lineStart, start);
-                    var match = line.match(/^(\s*)([-+*]|\d+[.)]|>+)\s+(.*)$/);
+                    // What the break moves down, past the caret or selection.
+                    var lineEnd = docText.indexOf("\n", end);
+                    var rest = lineEnd < 0 ? docText.slice(end)
+                                           : docText.slice(end, lineEnd);
+                    var match = isRule(line + rest) ? null
+                        : line.match(/^(\s*)([-+*]|\d+[.)]|>+)\s+(.*)$/);
                     if (match) {
-                        if (match[3].length === 0) {
+                        // Only an item left empty ends the list. At the start
+                        // of one with text, Return opens an item above it.
+                        if (match[3].length === 0 && /^\s*$/.test(rest)) {
                             EditorMutations.replaceRange(editor, lineStart, end, "\n");
                         } else {
                             var marker = match[2];
@@ -778,9 +790,6 @@ ApplicationWindow {
                     // The break lands on what the selection leaves behind, which
                     // is not the caret's line when it was dragged right to left.
                     var head = docText.slice(lineStart, start);
-                    var lineEnd = docText.indexOf("\n", end);
-                    var rest = lineEnd < 0 ? docText.slice(end)
-                                           : docText.slice(end, lineEnd);
                     if (/^\s*$/.test(head) && /^\s*$/.test(rest)) {
                         replaceSelectionWith("\n");
                         return;
@@ -793,10 +802,8 @@ ApplicationWindow {
                 // step. Lines that are neither items, their indented
                 // continuations, nor blank, and code fences, leave Tab alone.
                 function indentListItems(outdent) {
-                    // "* * *" and "- - -" are rules, not items.
                     var listItem = function(line) {
-                        return /^[ \t]*(?:[-+*]|\d+[.)])[ \t]/.test(line)
-                            && !/^ {0,3}([-*])([ \t]*\1){2,}[ \t]*$/.test(line);
+                        return /^[ \t]*(?:[-+*]|\d+[.)])[ \t]/.test(line) && !isRule(line);
                     };
                     // A tab runs to the next four-column stop.
                     var columns = function(line) {
