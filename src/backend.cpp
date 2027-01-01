@@ -851,35 +851,30 @@ bool Backend::insideCode(int position) const {
     });
 }
 
+// Whether a selection lies in the address of "[label](address)", also where the
+// highlighter shows no link, as for an empty label.
 bool Backend::insideLinkDestination(int start, int end) const {
     if (!m_document)
         return false;
     const QTextBlock block = m_document->findBlock(start);
     const QString line = block.text();
-    const int close = line.lastIndexOf(QLatin1String("]("), start - block.position());
+    const int close = line.left(start - block.position()).lastIndexOf(QLatin1String("]("));
     if (close < 0)
         return false;
 
-    // Ctrl+K can wrap a label that starts on an earlier line.
-    QTextBlock first = block;
-    QString label = line.left(close);
-    while (!label.contains(QLatin1Char('['))) {
-        first = first.previous();
-        if (!first.isValid() || first.text().isEmpty())
-            return false;
-        label = first.text();
-    }
+    // An address ends at a parenthesis that is neither escaped nor opened in it.
+    static const QRegularExpression addressRe(QStringLiteral(R"(\G(?:\\.|\([^()]*\)|[^()\\])+(?=\)))"));
+    if (end > block.position() + addressRe.match(line, close + 2).capturedEnd())
+        return false;
 
-    QTextCursor cursor(first);
-    cursor.setPosition(block.position() + block.length() - 1, QTextCursor::KeepAnchor);
-    const auto markup = MarkdownHighlighter::inlineMarkup(cursor.selectedText());
-    for (const auto &item : markup) {
-        const int from = first.position() + item.destination.start;
-        if (item.kind == MarkdownHighlighter::InlineKind::Link
-                && start >= from && end <= from + item.destination.length)
-            return true;
-    }
-    return false;
+    // A label starts at a bracket that is neither escaped nor closed in it. That
+    // can be on an earlier line, as Ctrl+K wraps several lines too.
+    static const QRegularExpression labelRe(QStringLiteral(
+        R"((?<!\\)(?:\\\\)*\[(?:\\.|[^\[\]\\]|\[(?:\\.|[^\[\]\\])*\])*$)"));
+    QString label = line.left(close);
+    for (QTextBlock before = block.previous(); before.isValid() && !before.text().isEmpty(); before = before.previous())
+        label.prepend(before.text() + QLatin1Char('\n'));
+    return label.contains(labelRe);
 }
 
 QVariantMap Backend::windowGeometry() const {

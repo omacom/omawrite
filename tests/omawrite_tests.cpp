@@ -503,7 +503,8 @@ private slots:
 
         // An address makes way for the new one: the placeholder that Ctrl+K
         // leaves selected, any other link's, and one on its own.
-        for (const QString &label : {words, QStringLiteral("the ] report"), QStringLiteral("the\nreport")}) {
+        for (const QString &label : {words, QStringLiteral("the ] report"), QStringLiteral("the\nreport"),
+                                     QStringLiteral("the\n[report]")}) {
             QGuiApplication::clipboard()->setText(QStringLiteral("no address"));
             editor->setProperty("text", QStringLiteral("see %1 here").arg(label));
             QMetaObject::invokeMethod(editor, "select", Q_ARG(int, 4), Q_ARG(int, 4 + int(label.size())));
@@ -512,15 +513,17 @@ private slots:
             QGuiApplication::clipboard()->setText(url);
             QTest::keyClick(window, Qt::Key_V, Qt::ControlModifier);
             QString escaped = label;
+            escaped.replace(QStringLiteral("["), QStringLiteral("\\["));
             escaped.replace(QStringLiteral("]"), QStringLiteral("\\]"));
             const QString expected = QStringLiteral("see [%1](%2) here").arg(escaped, url);
             QCOMPARE(editor->property("text").toString(), expected);
             QCOMPARE(paste(url, QStringLiteral("see [%1](docs/page.md) here").arg(escaped),
                            QStringLiteral("docs/page.md")), expected);
         }
-        for (const QString &old : {QStringLiteral("https://old.example/a"), QStringLiteral("docs/page.md")})
-            QCOMPARE(paste(url, QStringLiteral("[old](%1) page").arg(old), old),
-                     QStringLiteral("[old](https://example.com/My%20File.pdf) page"));
+        for (const QString &link : {QStringLiteral("[old](%1) page"), QStringLiteral("![](%1) page"),
+                                    QStringLiteral("\\[ [see [1]](%1) page")})
+            for (const QString &old : {QStringLiteral("https://old.example/a"), QStringLiteral("docs/page_(1).md")})
+                QCOMPARE(paste(url, link.arg(old), old), link.arg(url));
         QCOMPARE(paste(url, QStringLiteral("Type ](argument) here"), QStringLiteral("argument")),
                  QStringLiteral("Type ]([argument](%1)) here").arg(url));
         QCOMPARE(paste(url, QStringLiteral("[old](page) here"), QStringLiteral("page) here")),
@@ -1522,8 +1525,8 @@ private slots:
         QVERIFY(MarkdownHighlighter::linkUrlAt(text, linkStart - 1).isEmpty());
         QVERIFY(MarkdownHighlighter::linkUrlAt(text, text.indexOf(QStringLiteral("https"))).isEmpty());
 
-        // Escaped punctuation, as the editor writes for parentheses, reads as itself.
-        const QString escaped = QStringLiteral(R"([wiki](https://example.com/a\(b\)))");
+        // Escaped punctuation, as the editor writes for brackets and parentheses, reads as itself.
+        const QString escaped = QStringLiteral(R"([the \] wiki](https://example.com/a\(b\)))");
         QCOMPARE(MarkdownHighlighter::linkUrlAt(escaped, 1),
                  QStringLiteral("https://example.com/a(b)"));
     }
