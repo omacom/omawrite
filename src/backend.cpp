@@ -151,7 +151,8 @@ QString Backend::normalizedLinkUrl(const QString &clipboardText) {
     if (lineBreak >= 0)
         candidate = candidate.left(lineBreak).trimmed();
 
-    if (candidate.isEmpty())
+    static const QRegularExpression whitespaceRe(QStringLiteral("\\s"));
+    if (candidate.isEmpty() || candidate.contains(whitespaceRe))
         return {};
 
     if (candidate.startsWith(QStringLiteral("www."), Qt::CaseInsensitive))
@@ -176,7 +177,8 @@ QString Backend::normalizedLinkUrl(const QString &clipboardText) {
     if (!webUrl && scheme != QStringLiteral("mailto"))
         return {};
 
-    return url.toString();
+    // A space ends a Markdown link's destination, so "%20" has to stay as it is.
+    return url.toString(QUrl::EncodeSpaces);
 }
 
 Backend::Backend(QObject *parent) : QObject(parent) {
@@ -577,7 +579,7 @@ QString Backend::clipboardUrl() const {
     if (mimeData->hasUrls()) {
         const QList<QUrl> urls = mimeData->urls();
         for (const QUrl &url : urls) {
-            const QString normalized = normalizedLinkUrl(url.toString());
+            const QString normalized = normalizedLinkUrl(url.toString(QUrl::EncodeSpaces));
             if (!normalized.isEmpty())
                 return normalized;
         }
@@ -833,6 +835,20 @@ bool Backend::insideFence(int position) const {
     if (afterOpening && !opensOrContinues)
         return offset < block.text().length();
     return opensOrContinues;
+}
+
+// In a code block, or between the backticks of inline code.
+bool Backend::insideCode(int position) const {
+    if (insideFence(position))
+        return true;
+    if (!m_document)
+        return false;
+    const QTextBlock block = m_document->findBlock(position);
+    const int offset = position - block.position();
+    const QList<MarkdownHighlighter::Span> spans = MarkdownHighlighter::codeSpans(block.text());
+    return std::any_of(spans.begin(), spans.end(), [offset](const MarkdownHighlighter::Span &span) {
+        return offset > span.start && offset < span.start + span.length;
+    });
 }
 
 QVariantMap Backend::windowGeometry() const {
