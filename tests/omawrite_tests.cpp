@@ -2874,6 +2874,14 @@ private slots:
         returnKey();
         QCOMPARE(text(), QStringLiteral("- it\n- "));
 
+        // The next line neither continues the item nor turns it into a rule.
+        for (const QString &next : {QStringLiteral("- next"), QStringLiteral("- -")}) {
+            load(QStringLiteral("- item\n") + next, 2);
+            QMetaObject::invokeMethod(editor, "moveCursorSelection", Q_ARG(int, 7));
+            returnKey();
+            QCOMPARE(text(), QStringLiteral("\n") + next);
+        }
+
         // Inside a code fence every line is its own, blank ones included.
         load(QStringLiteral("```\ncode\n```"), 8);
         returnKey();

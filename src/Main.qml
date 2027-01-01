@@ -768,12 +768,13 @@ ApplicationWindow {
                     var lineEnd = docText.indexOf("\n", end);
                     var rest = lineEnd < 0 ? docText.slice(end)
                                            : docText.slice(end, lineEnd);
-                    var match = isRule(line + rest) ? null
-                        : line.match(/^(\s*)([-+*]|\d+[.)]|>+)\s+(.*)$/);
-                    if (match) {
+                    // A selection across lines leaves no suffix on the first line.
+                    var itemRest = docText.slice(start, end).includes("\n") ? "" : rest;
+                    var match = line.match(/^(\s*)([-+*]|\d+[.)]|>+)\s+(.*)$/);
+                    if (match && !isRule(line + itemRest)) {
                         // Only an item left empty ends the list. At the start
                         // of one with text, Return opens an item above it.
-                        if (match[3].length === 0 && /^\s*$/.test(rest)) {
+                        if (match[3].length === 0 && /^\s*$/.test(itemRest)) {
                             EditorMutations.replaceRange(editor, lineStart, end, "\n");
                         } else {
                             var marker = match[2];
