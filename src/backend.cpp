@@ -851,6 +851,20 @@ bool Backend::insideCode(int position) const {
     });
 }
 
+bool Backend::insideLinkDestination(int start, int end) const {
+    if (!m_document)
+        return false;
+    const QTextBlock block = m_document->findBlock(start);
+    const auto markup = MarkdownHighlighter::inlineMarkup(block.text());
+    for (const auto &item : markup) {
+        const int from = block.position() + item.destination.start;
+        if (item.kind == MarkdownHighlighter::InlineKind::Link
+                && start >= from && end <= from + item.destination.length)
+            return true;
+    }
+    return false;
+}
+
 QVariantMap Backend::windowGeometry() const {
     QSettings settings;
     const int width = settings.value(QStringLiteral("window/width"), 1280).toInt();

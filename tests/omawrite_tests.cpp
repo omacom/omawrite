@@ -488,6 +488,12 @@ private slots:
         urls->setUrls({QUrl(url)});
         QGuiApplication::clipboard()->setMimeData(urls);
         QCOMPARE(pasteOver(report, words), linked);
+        auto *emptyText = new QMimeData;
+        emptyText->setUrls({QUrl(url)});
+        emptyText->setText(QString());
+        QGuiApplication::clipboard()->setMimeData(emptyText);
+        QCOMPARE(pasteOver(QStringLiteral("`ADDRESS`"), QStringLiteral("ADDRESS")),
+                 QStringLiteral("`%1`").arg(url));
 
         // Text that starts with a URL is pasted whole.
         for (const QString &clipboard : {QStringLiteral("https://example.com/a is the page"),
@@ -508,6 +514,12 @@ private slots:
         for (const QString &old : {QStringLiteral("https://old.example/a"), QStringLiteral("docs/page.md")})
             QCOMPARE(paste(url, QStringLiteral("[old](%1) page").arg(old), old),
                      QStringLiteral("[old](https://example.com/My%20File.pdf) page"));
+        QCOMPARE(paste(url, QStringLiteral("Type ](argument) here"), QStringLiteral("argument")),
+                 QStringLiteral("Type ]([argument](%1)) here").arg(url));
+        QCOMPARE(paste(url, QStringLiteral("[old](page) here"), QStringLiteral("page) here")),
+                 QStringLiteral("[old]([page) here](%1)").arg(url));
+        QCOMPARE(paste(url, QStringLiteral("[old](a\\(b\\)/page)"), QStringLiteral("page")),
+                 QStringLiteral("[old](a\\(b\\)/%1)").arg(url));
         QCOMPARE(paste(url, QStringLiteral("at www.old.example now"), QStringLiteral("www.old.example")),
                  QStringLiteral("at https://example.com/My%20File.pdf now"));
         // It's the address that goes in, without the line break copied along

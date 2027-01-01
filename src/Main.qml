@@ -879,11 +879,11 @@ ApplicationWindow {
 
                     // Several lines are text, and a link would lose all but one.
                     var url = backend.clipboardUrl();
-                    if (url === "" || /[\r\n]/.test(backend.clipboardText().trim()))
+                    var clipboard = backend.clipboardText().trim();
+                    if (url === "" || /[\r\n]/.test(clipboard))
                         return false;
 
-                    var docText = rawText();
-                    var selected = docText.slice(start, end);
+                    var selected = rawText().slice(start, end);
                     var leading = selected.match(/^\s*/)[0];
                     var trailing = selected.match(/\s*$/)[0];
                     var linkText = selected.slice(leading.length,
@@ -893,14 +893,15 @@ ApplicationWindow {
 
                     // Code holds no links, and an address makes way for the
                     // new one, in a link as well.
-                    var before = docText.slice(0, start + leading.length);
-                    var replacement = markdownLink(linkText, url);
+                    var replacement;
                     if (backend.insideCode(start))
-                        replacement = backend.clipboardText().trim();
-                    else if (/\]\([^()\s]*$/.test(before))
+                        replacement = clipboard || url;
+                    else if (backend.insideLinkDestination(start + leading.length, end - trailing.length))
                         replacement = escapeMarkdownLinkDestination(url);
                     else if (!/\s/.test(linkText) && backend.normalizedLinkUrl(linkText) !== "")
                         replacement = url;
+                    else
+                        replacement = markdownLink(linkText, url);
                     replaceSelectionWith(leading + replacement + trailing);
                     return true;
                 }
