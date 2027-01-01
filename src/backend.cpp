@@ -1420,6 +1420,11 @@ QString Backend::suggestedFileName(const QString &text) {
     name.replace(QRegularExpression(QStringLiteral("[/\\x00-\\x1f\\x7f]")),
                  QStringLiteral("-"));
     const QString suffix = QStringLiteral(".md");
+    if (name.endsWith(suffix, Qt::CaseInsensitive)) {
+        if (name.size() <= 120 && name.toUtf8().size() <= maxFileNameBytes)
+            return name;
+        name.chop(suffix.size());
+    }
     name = shortened(name, 120, maxFileNameBytes - suffix.size()).trimmed();
     if (name.isEmpty() || name == QStringLiteral(".") || name == QStringLiteral(".."))
         name = tr("Untitled");

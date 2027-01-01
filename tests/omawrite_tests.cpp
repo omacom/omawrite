@@ -473,6 +473,10 @@ private slots:
         }
 
         // A line that fits keeps its name.
+        const QString withSuffix = QStringLiteral("あ").repeated(81) + QStringLiteral(".MD");
+        QCOMPARE(Backend::suggestedFileName(withSuffix), withSuffix);
+        const QString longName = QStringLiteral("a").repeated(119) + QStringLiteral(".md");
+        QCOMPARE(Backend::suggestedFileName(longName), longName);
         QCOMPARE(Backend::suggestedFileName(QStringLiteral("あ").repeated(80)),
                  QStringLiteral("あ").repeated(80) + QStringLiteral(".md"));
         QCOMPARE(Backend::suggestedFileName(QStringLiteral("a").repeated(200)),
