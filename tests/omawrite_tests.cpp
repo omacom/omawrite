@@ -444,6 +444,41 @@ private slots:
                  QStringLiteral("Already.md"));
     }
 
+    void suggestsNamesThatFitAFileName() {
+        // A first line is often a whole paragraph. Whatever script it is in,
+        // the name suggested for it has to be one the file can be saved under.
+        for (const QString &character : {QStringLiteral("a"), QStringLiteral("ж"),
+                                         QStringLiteral("あ"), QStringLiteral("क्षि"),
+                                         QStringLiteral("😀"), QStringLiteral("👨‍👩‍👧")}) {
+            const QString line = QStringLiteral("x") + character.repeated(200);
+            const QString name = Backend::suggestedFileName(line);
+            QVERIFY(name.endsWith(QStringLiteral(".md")));
+            // Cut between characters, never inside one.
+            const QString stem = name.chopped(3);
+            QVERIFY(stem.size() > 60);
+            QCOMPARE(stem, line.left(1) + character.repeated((stem.size() - 1) / character.size()));
+
+            Backend backend;
+            QQuickTextDocument *document = attachTextEdit(&backend);
+            QVERIFY(document);
+            document->textDocument()->setPlainText(line);
+            QTemporaryDir directory;
+            QVERIFY(directory.isValid());
+            // Twice, as the second time takes a longer, temporary name as well.
+            QSignalSpy saved(&backend, &Backend::saveSucceeded);
+            backend.saveAs(QUrl::fromLocalFile(directory.filePath(name)));
+            QVERIFY2(saved.size() == 1, qPrintable(backend.status()));
+            backend.save();
+            QVERIFY2(saved.size() == 2, qPrintable(backend.status()));
+        }
+
+        // A line that fits keeps its name.
+        QCOMPARE(Backend::suggestedFileName(QStringLiteral("あ").repeated(80)),
+                 QStringLiteral("あ").repeated(80) + QStringLiteral(".md"));
+        QCOMPARE(Backend::suggestedFileName(QStringLiteral("a").repeated(200)),
+                 QStringLiteral("a").repeated(120) + QStringLiteral(".md"));
+    }
+
     void answersHelpBeforeOpeningAWindow() {
         const QString usage = Cli::usage();
         QVERIFY(usage.contains(QStringLiteral("omawrite [FILE]")));

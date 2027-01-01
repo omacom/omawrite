@@ -27,6 +27,7 @@
 #include <QSaveFile>
 #include <QTextBlock>
 #include <QTextBlockFormat>
+#include <QTextBoundaryFinder>
 #include <QTextCursor>
 #include <QTextDocument>
 #include <QTextLayout>
@@ -104,6 +105,24 @@ DecodedFile decodeFileContents(const QByteArray &raw) {
     const bool hasBom = raw.startsWith("\xEF\xBB\xBF");
     return {std::move(contents), std::move(text),
             !hasCarriageReturn && !hasBom && !decoder.hasError()};
+}
+
+// Linux file names hold 255 bytes, and to replace a file QSaveFile first writes
+// another with a name seven longer.
+constexpr int maxFileNameBytes = 255 - 7;
+
+// As much of the text as fits both limits, cut between whole characters. Most
+// Japanese or Hindi letters take three bytes, where an English one takes one.
+QString shortened(const QString &text, int maxLength, int maxBytes) {
+    QTextBoundaryFinder characters(QTextBoundaryFinder::Grapheme, text);
+    int bytes = 0;
+    qsizetype end = 0;
+    for (qsizetype next; (next = characters.toNextBoundary()) > 0; end = next) {
+        bytes += QStringView(text).sliced(end, next - end).toUtf8().size();
+        if (next > maxLength || bytes > maxBytes)
+            break;
+    }
+    return text.left(end);
 }
 
 enum class WordCharKind { Other, Joiner, Word, Cjk };
@@ -1400,11 +1419,12 @@ QString Backend::suggestedFileName(const QString &text) {
     QString name = text.section(QLatin1Char('\n'), 0, 0).trimmed();
     name.replace(QRegularExpression(QStringLiteral("[/\\x00-\\x1f\\x7f]")),
                  QStringLiteral("-"));
-    name = name.left(120).trimmed();
+    const QString suffix = QStringLiteral(".md");
+    name = shortened(name, 120, maxFileNameBytes - suffix.size()).trimmed();
     if (name.isEmpty() || name == QStringLiteral(".") || name == QStringLiteral(".."))
         name = tr("Untitled");
-    if (!name.endsWith(QStringLiteral(".md"), Qt::CaseInsensitive))
-        name += QStringLiteral(".md");
+    if (!name.endsWith(suffix, Qt::CaseInsensitive))
+        name += suffix;
     return name;
 }
 
