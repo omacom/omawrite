@@ -877,8 +877,10 @@ ApplicationWindow {
                     if (start === end)
                         return false;
 
+                    // Several lines are text, and a link would lose all but one.
                     var url = backend.clipboardUrl();
-                    if (url === "")
+                    var clipboard = backend.clipboardText().trim();
+                    if (url === "" || /[\r\n]/.test(clipboard))
                         return false;
 
                     var selected = rawText().slice(start, end);
@@ -889,7 +891,18 @@ ApplicationWindow {
                     if (linkText === "")
                         return false;
 
-                    replaceSelectionWith(leading + markdownLink(linkText, url) + trailing);
+                    // Code holds no links, and an address makes way for the
+                    // new one, in a link as well.
+                    var replacement;
+                    if (backend.insideCode(start))
+                        replacement = clipboard || url;
+                    else if (backend.insideLinkDestination(start + leading.length, end - trailing.length))
+                        replacement = escapeMarkdownLinkDestination(url);
+                    else if (!/\s/.test(linkText) && backend.normalizedLinkUrl(linkText) !== "")
+                        replacement = url;
+                    else
+                        replacement = markdownLink(linkText, url);
+                    replaceSelectionWith(leading + replacement + trailing);
                     return true;
                 }
 

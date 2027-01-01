@@ -694,7 +694,7 @@ QList<MarkdownHighlighter::InlineMarkup> MarkdownHighlighter::inlineMarkup(
 
     if (hasBracket && remaining.contains(QLatin1String("]("))) {
         static const QRegularExpression linkRe(
-            QStringLiteral("\\[([^\\]]+)\\]\\(((?:\\\\.|\\([^()]*\\)|[^()])+)\\)"));
+            QStringLiteral(R"(\[((?:\\.|[^\\\]])+)\]\(((?:\\.|\([^()]*\)|[^()])+)\))"));
         QRegularExpressionMatchIterator linkMatches = linkRe.globalMatch(remaining);
         while (linkMatches.hasNext()) {
             const QRegularExpressionMatch match = linkMatches.next();

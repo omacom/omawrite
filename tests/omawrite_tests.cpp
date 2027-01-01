@@ -433,6 +433,122 @@ private slots:
                  QStringLiteral("mailto:writer@example.com"));
         QVERIFY(Backend::normalizedLinkUrl(QStringLiteral("example.com")).isEmpty());
         QVERIFY(Backend::normalizedLinkUrl(QStringLiteral("file:///tmp/private")).isEmpty());
+
+        // An encoded space stays encoded, as a plain one would end the link.
+        QCOMPARE(Backend::normalizedLinkUrl(QStringLiteral("https://example.com/My%20File.pdf?q=a%20b")),
+                 QStringLiteral("https://example.com/My%20File.pdf?q=a%20b"));
+        QCOMPARE(Backend::normalizedLinkUrl(QStringLiteral("mailto:writer@example.com?subject=Hello%20there")),
+                 QStringLiteral("mailto:writer@example.com?subject=Hello%20there"));
+
+        // Ctrl+K takes a URL from the first line, but not one with text after it.
+        QCOMPARE(Backend::normalizedLinkUrl(QStringLiteral("  https://example.com/a\r\nSecond line")),
+                 QStringLiteral("https://example.com/a"));
+        QVERIFY(Backend::normalizedLinkUrl(QStringLiteral("https://example.com/a is the page")).isEmpty());
+    }
+
+    void pastesOverASelection() {
+        const QString mainQmlPath = QFINDTESTDATA("../src/Main.qml");
+        QVERIFY(!mainQmlPath.isEmpty());
+
+        Backend backend;
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty(QStringLiteral("backend"), &backend);
+        QQmlComponent component(&engine, QUrl::fromLocalFile(mainQmlPath));
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        QScopedPointer<QObject> object(component.create());
+        auto *window = qobject_cast<QQuickWindow *>(object.data());
+        QVERIFY(window);
+        window->show();
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        QObject *editor = window->findChild<QObject *>(QStringLiteral("sourceEditor"));
+        QVERIFY(editor);
+        QMetaObject::invokeMethod(editor, "forceActiveFocus");
+
+        // Pastes over the one place `selected` stands in `text`.
+        const auto pasteOver = [&](const QString &text, const QString &selected) {
+            editor->setProperty("text", text);
+            const int start = text.indexOf(selected);
+            QMetaObject::invokeMethod(editor, "select", Q_ARG(int, start),
+                                      Q_ARG(int, start + int(selected.size())));
+            QTest::keyClick(window, Qt::Key_V, Qt::ControlModifier);
+            return editor->property("text").toString();
+        };
+        const auto paste = [&](const QString &clipboard, const QString &text, const QString &selected) {
+            QGuiApplication::clipboard()->setText(clipboard);
+            return pasteOver(text, selected);
+        };
+        const QString url = QStringLiteral("https://example.com/My%20File.pdf");
+
+        // A URL makes the selected words a link, one that works.
+        const QString report = QStringLiteral("see the report here"), words = QStringLiteral("the report");
+        const QString linked = QStringLiteral("see [the report](https://example.com/My%20File.pdf) here");
+        QCOMPARE(paste(url, report, words), linked);
+        // So does one that other programs hand over as a URL, not as text.
+        auto *urls = new QMimeData;
+        urls->setUrls({QUrl(url)});
+        QGuiApplication::clipboard()->setMimeData(urls);
+        QCOMPARE(pasteOver(report, words), linked);
+        auto *emptyText = new QMimeData;
+        emptyText->setUrls({QUrl(url)});
+        emptyText->setText(QString());
+        QGuiApplication::clipboard()->setMimeData(emptyText);
+        QCOMPARE(pasteOver(QStringLiteral("`ADDRESS`"), QStringLiteral("ADDRESS")),
+                 QStringLiteral("`%1`").arg(url));
+
+        // Text that starts with a URL is pasted whole.
+        for (const QString &clipboard : {QStringLiteral("https://example.com/a is the page"),
+                                         QStringLiteral("https://example.com/a\nSecond line\nThird line")})
+            QCOMPARE(paste(clipboard, QStringLiteral("see this"), QStringLiteral("this")),
+                     QStringLiteral("see ") + clipboard);
+
+        // An address makes way for the new one: the placeholder that Ctrl+K
+        // leaves selected, any other link's, and one on its own.
+        for (const QString &label : {words, QStringLiteral("the ] report"), QStringLiteral("the\nreport"),
+                                     QStringLiteral("the\n[report]")}) {
+            QGuiApplication::clipboard()->setText(QStringLiteral("no address"));
+            editor->setProperty("text", QStringLiteral("see %1 here").arg(label));
+            QMetaObject::invokeMethod(editor, "select", Q_ARG(int, 4), Q_ARG(int, 4 + int(label.size())));
+            QTest::keyClick(window, Qt::Key_K, Qt::ControlModifier);
+            QCOMPARE(editor->property("selectedText").toString(), QStringLiteral("https://"));
+            QGuiApplication::clipboard()->setText(url);
+            QTest::keyClick(window, Qt::Key_V, Qt::ControlModifier);
+            QString escaped = label;
+            escaped.replace(QStringLiteral("["), QStringLiteral("\\["));
+            escaped.replace(QStringLiteral("]"), QStringLiteral("\\]"));
+            const QString expected = QStringLiteral("see [%1](%2) here").arg(escaped, url);
+            QCOMPARE(editor->property("text").toString(), expected);
+            QCOMPARE(paste(url, QStringLiteral("see [%1](docs/page.md) here").arg(escaped),
+                           QStringLiteral("docs/page.md")), expected);
+        }
+        for (const QString &link : {QStringLiteral("[old](%1) page"), QStringLiteral("![](%1) page"),
+                                    QStringLiteral("\\[ [see [1]](%1) page")})
+            for (const QString &old : {QStringLiteral("https://old.example/a"), QStringLiteral("docs/page_(1).md")})
+                QCOMPARE(paste(url, link.arg(old), old), link.arg(url));
+        QCOMPARE(paste(url, QStringLiteral("Type ](argument) here"), QStringLiteral("argument")),
+                 QStringLiteral("Type ]([argument](%1)) here").arg(url));
+        QCOMPARE(paste(url, QStringLiteral("[old](page) here"), QStringLiteral("page) here")),
+                 QStringLiteral("[old]([page) here](%1)").arg(url));
+        QCOMPARE(paste(url, QStringLiteral("[old](a\\(b\\)/page)"), QStringLiteral("page")),
+                 QStringLiteral("[old](a\\(b\\)/%1)").arg(url));
+        QCOMPARE(paste(url, QStringLiteral("at www.old.example now"), QStringLiteral("www.old.example")),
+                 QStringLiteral("at https://example.com/My%20File.pdf now"));
+        // It's the address that goes in, without the line break copied along
+        // with it, and the space selected along with the old one stays.
+        QCOMPARE(paste(QStringLiteral("www.example.com/a_(b)\n"), QStringLiteral("[old](https://old.example/a)"),
+                       QStringLiteral("https://old.example/a")),
+                 QStringLiteral("[old](https://www.example.com/a_\\(b\\))"));
+        QCOMPARE(paste(url, QStringLiteral("at www.old.example now"), QStringLiteral("www.old.example ")),
+                 QStringLiteral("at https://example.com/My%20File.pdf now"));
+
+        // Lines that start with an address are words like any other.
+        const QString page = QStringLiteral("https://old.example/a\nA page about lakes");
+        QCOMPARE(paste(url, page, page), QStringLiteral("[%1](%2)").arg(page, url));
+
+        // Code holds no links, and a block still ends where it did.
+        for (const QString &code : {QStringLiteral("```\ncurl %1\n```"), QStringLiteral("run `curl %1` now")})
+            QCOMPARE(paste(url, code.arg(QStringLiteral("ADDRESS")), QStringLiteral("ADDRESS")), code.arg(url));
+        QCOMPARE(paste(url, QStringLiteral("```\nADDRESS\n```"), QStringLiteral("ADDRESS\n")),
+                 QStringLiteral("```\n%1\n```").arg(url));
     }
 
     void suggestsSafeNames() {
@@ -1409,8 +1525,8 @@ private slots:
         QVERIFY(MarkdownHighlighter::linkUrlAt(text, linkStart - 1).isEmpty());
         QVERIFY(MarkdownHighlighter::linkUrlAt(text, text.indexOf(QStringLiteral("https"))).isEmpty());
 
-        // Escaped punctuation, as the editor writes for parentheses, reads as itself.
-        const QString escaped = QStringLiteral(R"([wiki](https://example.com/a\(b\)))");
+        // Escaped punctuation, as the editor writes for brackets and parentheses, reads as itself.
+        const QString escaped = QStringLiteral(R"([the \] wiki](https://example.com/a\(b\)))");
         QCOMPARE(MarkdownHighlighter::linkUrlAt(escaped, 1),
                  QStringLiteral("https://example.com/a(b)"));
     }
