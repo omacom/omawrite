@@ -13,6 +13,7 @@
 #include <QQmlContext>
 #include <QQmlEngine>
 #include <QQuickWindow>
+#include <QWheelEvent>
 #include <QQuickStyle>
 #include <QQuickItem>
 #include <QQuickTextDocument>
@@ -20,6 +21,7 @@
 #include <QClipboard>
 #include <QMimeData>
 #include <private/qguiapplication_p.h>
+#include <private/qhighdpiscaling_p.h>
 #include <qpa/qplatformtheme.h>
 #include "cli.h"
 
@@ -3625,6 +3627,112 @@ private slots:
         backend.resetTextSize();
         QCOMPARE(backend.textScale(), 1.5);
         QCOMPARE(Backend().textScale(), 1.0);
+    }
+
+    void appliesConfiguredScrollMultipliers() {
+        const QString wheelKey = QStringLiteral("scroll/mouseWheelMultiplier");
+        const QString touchpadKey = QStringLiteral("scroll/touchpadMultiplier");
+        QSettings settings;
+        const auto cleanup = qScopeGuard([&] {
+            settings.remove(wheelKey);
+            settings.remove(touchpadKey);
+        });
+
+        QCOMPARE(Backend().mouseWheelMultiplier(), 1.0);
+        QCOMPARE(Backend().touchpadMultiplier(), 1.0);
+        for (const QString &invalid : {QStringLiteral("invalid"), QStringLiteral("0"),
+                                       QStringLiteral("-1"), QStringLiteral("inf"),
+                                       QStringLiteral("nan")}) {
+            settings.setValue(wheelKey, invalid);
+            settings.setValue(touchpadKey, invalid);
+            QCOMPARE(Backend().mouseWheelMultiplier(), 1.0);
+            QCOMPARE(Backend().touchpadMultiplier(), 1.0);
+        }
+
+        settings.setValue(wheelKey, 2.5);
+        settings.setValue(touchpadKey, 0.4);
+        Backend backend;
+        QCOMPARE(backend.mouseWheelMultiplier(), 2.5);
+        QCOMPARE(backend.touchpadMultiplier(), 0.4);
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty(QStringLiteral("backend"), &backend);
+        QQmlComponent component(&engine, QUrl::fromLocalFile(QFINDTESTDATA("../src/Main.qml")));
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        QScopedPointer<QObject> window(component.create());
+        QVERIFY2(window, qPrintable(component.errorString()));
+
+        QObject *scroll = window->findChild<QObject *>(QStringLiteral("editorScroll"));
+        QVERIFY(scroll);
+
+        auto *quickWindow = qobject_cast<QQuickWindow *>(window.get());
+        QVERIFY(quickWindow);
+        quickWindow->show();
+        QVERIFY(QTest::qWaitForWindowExposed(quickWindow));
+        QVERIFY(scroll->setProperty("contentHeight", 3000.0));
+
+        const QPointF position(quickWindow->width() / 2, quickWindow->height() / 2);
+        const auto sendScroll = [&](Qt::ScrollPhase phase, int angle, int pixels) {
+            QWheelEvent event(position, quickWindow->mapToGlobal(position.toPoint()),
+                              QPoint(0, pixels), QPoint(0, angle), Qt::NoButton,
+                              Qt::NoModifier, phase, false);
+            QCoreApplication::sendEvent(quickWindow, &event);
+        };
+
+        sendScroll(Qt::NoScrollPhase, -120, 0);
+        QTRY_COMPARE(scroll->property("contentY").toDouble(), 300.0);
+
+        // Two high-resolution half-notches also cover the animation retarget.
+        sendScroll(Qt::NoScrollPhase, -60, 0);
+        sendScroll(Qt::NoScrollPhase, -60, 0);
+        QTRY_COMPARE(scroll->property("contentY").toDouble(), 600.0);
+
+        sendScroll(Qt::ScrollUpdate, -180, -15);
+        QCOMPARE(scroll->property("contentY").toDouble(), 606.0);
+
+        // Slow movement adds up both ways instead of rounding away.
+        for (int i = 0; i < 10; ++i)
+            sendScroll(Qt::ScrollUpdate, -12, -1);
+        QCOMPARE(scroll->property("contentY").toDouble(), 610.0);
+        for (int i = 0; i < 10; ++i)
+            sendScroll(Qt::ScrollUpdate, 12, 1);
+        QCOMPARE(scroll->property("contentY").toDouble(), 606.0);
+    }
+
+    void preservesDefaultTouchpadScrollingAtFractionalScale() {
+        const qreal previousScale = QHighDpiScaling::factor(static_cast<const QScreen *>(nullptr));
+        const auto restoreScale = qScopeGuard([previousScale] {
+            QHighDpiScaling::setGlobalFactor(previousScale);
+        });
+        QHighDpiScaling::setGlobalFactor(1.25);
+
+        Backend backend;
+        QCOMPARE(backend.touchpadMultiplier(), 1.0);
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty(QStringLiteral("backend"), &backend);
+        QQmlComponent component(&engine, QUrl::fromLocalFile(QFINDTESTDATA("../src/Main.qml")));
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        QScopedPointer<QObject> object(component.create());
+        auto *window = qobject_cast<QQuickWindow *>(object.get());
+        QVERIFY2(window, qPrintable(component.errorString()));
+        window->show();
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        QCOMPARE(window->devicePixelRatio(), 1.25);
+
+        QObject *scroll = window->findChild<QObject *>(QStringLiteral("editorScroll"));
+        QVERIFY(scroll);
+        QVERIFY(scroll->setProperty("contentHeight", 3000.0));
+        QVERIFY(scroll->setProperty("contentY", 100.0));
+
+        const QPointF position(window->width() / 2, window->height() / 2);
+        for (int i = 0; i < 10; ++i) {
+            QWheelEvent event(position, window->mapToGlobal(position.toPoint()),
+                              QPoint(0, -1), QPoint(0, -12), Qt::NoButton,
+                              Qt::NoModifier, Qt::ScrollUpdate, false);
+            QCoreApplication::sendEvent(window, &event);
+        }
+
+        // Each event advances one device pixel (0.8 logical pixels).
+        QCOMPARE(scroll->property("contentY").toDouble(), 108.0);
     }
 
     void banksTouchpadScrollBeforeChangingTextSize() {

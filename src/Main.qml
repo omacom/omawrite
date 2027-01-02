@@ -480,7 +480,7 @@ ApplicationWindow {
             // animation gets shorter as the outstanding distance grows, and a
             // notch landing mid-animation carries the current velocity into
             // the new curve, so sustained spinning keeps picking up speed.
-            readonly property real wheelStep: win.scaledSize(120)
+            readonly property real wheelStep: win.scaledSize(120) * backend.mouseWheelMultiplier
 
             FrameAnimation {
                 id: wheelScroll
@@ -577,7 +577,7 @@ ApplicationWindow {
 
                     scrollLinger.restart();
                     if (wheel.pixelDelta.y !== 0)
-                        editorFlick.scrollTo(editorFlick.clampContentY(editorFlick.contentY - wheel.pixelDelta.y));
+                        editorFlick.scrollByTouchpad(wheel.pixelDelta.y);
                     else
                         editorFlick.scrollByWheel(wheel);
                     wheel.accepted = true;
@@ -610,6 +610,25 @@ ApplicationWindow {
                     backend.decreaseTextSize();
                     zoomNotches += 1;
                 }
+            }
+
+            // Where the fingers have scrolled to before rounding to device
+            // pixels, so a small multiplier adds up instead of rounding away.
+            property real touchpadY: 0
+
+            function scrollByTouchpad(pixels) {
+                var multiplier = backend.touchpadMultiplier;
+                // At the default speed, start each event from the snapped position.
+                if (multiplier === 1.0) {
+                    scrollTo(clampContentY(contentY - pixels));
+                    return;
+                }
+
+                if (snapToPixel(touchpadY) !== contentY)
+                    touchpadY = contentY;
+                var target = clampContentY(touchpadY - pixels * multiplier);
+                scrollTo(target);
+                touchpadY = target;
             }
 
             function scrollByWheel(wheel) {

@@ -180,16 +180,24 @@ QString Backend::normalizedLinkUrl(const QString &clipboardText) {
 }
 
 Backend::Backend(QObject *parent) : QObject(parent) {
+    const QSettings settings;
     // A settings file truncated by a crash reads back as an empty value, and
     // both that and a NaN would clamp to the smallest size rather than fall
     // back to the default.
     bool zoomOk = false;
-    const qreal storedZoom = QSettings().value(textZoomSetting, 1.0).toDouble(&zoomOk);
+    const qreal storedZoom = settings.value(textZoomSetting, 1.0).toDouble(&zoomOk);
     m_textZoom = zoomOk && storedZoom > 0 ? qBound(textZoomSteps[0], storedZoom,
                                                    textZoomSteps[textZoomStepCount - 1])
                                           : 1.0;
 
-    const QString savedFont = QSettings().value(editorFontSetting).toString();
+    const auto readMultiplier = [&settings](const QString &key) {
+        const qreal multiplier = settings.value(key).toDouble();
+        return std::isfinite(multiplier) && multiplier > 0 ? multiplier : 1.0;
+    };
+    m_mouseWheelMultiplier = readMultiplier(QStringLiteral("scroll/mouseWheelMultiplier"));
+    m_touchpadMultiplier = readMultiplier(QStringLiteral("scroll/touchpadMultiplier"));
+
+    const QString savedFont = settings.value(editorFontSetting).toString();
     m_editorFont = !savedFont.isEmpty() && QFontDatabase::hasFamily(savedFont)
         ? savedFont
         : defaultEditorFont();
