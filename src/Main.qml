@@ -617,9 +617,16 @@ ApplicationWindow {
             property real touchpadY: 0
 
             function scrollByTouchpad(pixels) {
+                var multiplier = backend.touchpadMultiplier;
+                // At the default speed, start each event from the snapped position.
+                if (multiplier === 1.0) {
+                    scrollTo(clampContentY(contentY - pixels));
+                    return;
+                }
+
                 if (snapToPixel(touchpadY) !== contentY)
                     touchpadY = contentY;
-                var target = clampContentY(touchpadY - pixels * backend.touchpadMultiplier);
+                var target = clampContentY(touchpadY - pixels * multiplier);
                 scrollTo(target);
                 touchpadY = target;
             }

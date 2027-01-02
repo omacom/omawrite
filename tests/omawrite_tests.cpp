@@ -20,6 +20,7 @@
 #include <QClipboard>
 #include <QMimeData>
 #include <private/qguiapplication_p.h>
+#include <private/qhighdpiscaling_p.h>
 #include <qpa/qplatformtheme.h>
 #include "cli.h"
 
@@ -3650,6 +3651,43 @@ private slots:
         for (int i = 0; i < 10; ++i)
             sendScroll(Qt::ScrollUpdate, 12, 1);
         QCOMPARE(scroll->property("contentY").toDouble(), 606.0);
+    }
+
+    void preservesDefaultTouchpadScrollingAtFractionalScale() {
+        const qreal previousScale = QHighDpiScaling::factor(static_cast<const QScreen *>(nullptr));
+        const auto restoreScale = qScopeGuard([previousScale] {
+            QHighDpiScaling::setGlobalFactor(previousScale);
+        });
+        QHighDpiScaling::setGlobalFactor(1.25);
+
+        Backend backend;
+        QCOMPARE(backend.touchpadMultiplier(), 1.0);
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty(QStringLiteral("backend"), &backend);
+        QQmlComponent component(&engine, QUrl::fromLocalFile(QFINDTESTDATA("../src/Main.qml")));
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        QScopedPointer<QObject> object(component.create());
+        auto *window = qobject_cast<QQuickWindow *>(object.get());
+        QVERIFY2(window, qPrintable(component.errorString()));
+        window->show();
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        QCOMPARE(window->devicePixelRatio(), 1.25);
+
+        QObject *scroll = window->findChild<QObject *>(QStringLiteral("editorScroll"));
+        QVERIFY(scroll);
+        QVERIFY(scroll->setProperty("contentHeight", 3000.0));
+        QVERIFY(scroll->setProperty("contentY", 100.0));
+
+        const QPointF position(window->width() / 2, window->height() / 2);
+        for (int i = 0; i < 10; ++i) {
+            QWheelEvent event(position, window->mapToGlobal(position.toPoint()),
+                              QPoint(0, -1), QPoint(0, -12), Qt::NoButton,
+                              Qt::NoModifier, Qt::ScrollUpdate, false);
+            QCoreApplication::sendEvent(window, &event);
+        }
+
+        // Each event advances one device pixel (0.8 logical pixels).
+        QCOMPARE(scroll->property("contentY").toDouble(), 108.0);
     }
 
     void banksTouchpadScrollBeforeChangingTextSize() {
